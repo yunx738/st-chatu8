@@ -1,4 +1,14 @@
 import { prepareRunningHubNodeInfo, bindRunningHubOverrideControl } from "./runninghub-workflow.mjs";
+import {
+  CHATU8_ASSET_VERSION,
+  isChatu8ModalVisible,
+  isChatu8TabVisible,
+  collectBoundSettingElements,
+  dedupeCandidateServerPaths,
+  countNonEmptyLines,
+  createActivityVersionTracker
+} from "./perf-helpers.mjs";
+var __chatu8ActivityTracker = createActivityVersionTracker();
 /**
  * ====================================================
  * st-chatu8 (智绘姬) - SillyTavern 文生图扩展
@@ -7943,9 +7953,35 @@ function _getCandidateServerPaths(storageKey) {
   }
   const dirs = _getCandidateDirs();
   dirs.forEach((dir) => candidates.add(`${dir}${fileName}`));
-  return Array.from(candidates);
+  return dedupeCandidateServerPaths(Array.from(candidates));
+}
+async function _readJsonDataFromLocalDb(storageKey) {
+  try {
+    const dbEntry = await dbReadConfigImage(storageKey);
+    if (dbEntry && dbEntry.data) {
+      const base64Data = arrayBufferToBase642(dbEntry.data);
+      const jsonString = base64ToUtf8(base64Data);
+      const parsed = JSON.parse(jsonString);
+      if (parsed) {
+        console.log(`[ConfigDB] \u4ECE\u672C\u5730 IndexedDB \u6210\u529F\u52A0\u8F7D: ${storageKey}`);
+        return parsed;
+      }
+    }
+  } catch (e) {
+    console.error(`[ConfigDB] \u83B7\u53D6 IndexedDB \u6570\u636E\u5931\u8D25 (${storageKey}):`, e);
+  }
+  return null;
 }
 async function _getJsonData(storageKey) {
+  const settingsObj = extension_settings2[extensionName];
+  const knownServerPath = settingsObj?.configImageStorage?.[storageKey]?.path;
+  const preferLocalDbFirst = settingsObj?.jiuguanchucun !== "true" && !knownServerPath;
+  if (preferLocalDbFirst) {
+    const localData = await _readJsonDataFromLocalDb(storageKey);
+    if (localData) {
+      return localData;
+    }
+  }
   const candidatePaths = _getCandidateServerPaths(storageKey);
   for (const path of candidatePaths) {
     const data = await _tryFetchJsonFromPath(path, storageKey);
@@ -7962,19 +7998,8 @@ async function _getJsonData(storageKey) {
       return data;
     }
   }
-  try {
-    const dbEntry = await dbReadConfigImage(storageKey);
-    if (dbEntry && dbEntry.data) {
-      const base64Data = arrayBufferToBase642(dbEntry.data);
-      const jsonString = base64ToUtf8(base64Data);
-      const parsed = JSON.parse(jsonString);
-      if (parsed) {
-        console.log(`[ConfigDB] \u4ECE\u672C\u5730 IndexedDB \u6210\u529F\u52A0\u8F7D: ${storageKey}`);
-        return parsed;
-      }
-    }
-  } catch (e) {
-    console.error(`[ConfigDB] \u83B7\u53D6 IndexedDB \u6570\u636E\u5931\u8D25 (${storageKey}):`, e);
+  if (!preferLocalDbFirst) {
+    return await _readJsonDataFromLocalDb(storageKey);
   }
   return null;
 }
@@ -8719,7 +8744,7 @@ async function initializeLogPersistence() {
         }
       } else if (typeof extension_settings3[extensionName].log === "string" && extension_settings3[extensionName].log.trim() !== "") {
         const initialMeta = createSessionMeta();
-        initialMeta.entryCount = extension_settings3[extensionName].log.split("\n").filter(Boolean).length;
+        initialMeta.entryCount = countNonEmptyLines(extension_settings3[extensionName].log);
         merged.activeSessionId = initialMeta.id;
         merged.sessions.push(initialMeta);
         await persistActiveLogSession();
@@ -8734,17 +8759,19 @@ async function initializeLogPersistence() {
         _pendingLogBuffer = [];
         extension_settings3[extensionName].log = (extension_settings3[extensionName].log || "") + buffered;
         const state3 = ensureLogStateContainer();
-        const lineCount = buffered.split("\n").filter(Boolean).length;
+        const lineCount = countNonEmptyLines(buffered);
         if (state3.activeSessionId) {
           updateSessionMeta(state3.activeSessionId, (session) => {
             session.updatedAt = getNow();
             session.entryCount = (session.entryCount || 0) + lineCount;
           });
         }
-        const logTextarea = document.getElementById("ch-log-textarea");
-        if (logTextarea) {
-          logTextarea.value = extension_settings3[extensionName].log || "";
-          logTextarea.scrollTop = 0;
+        if (isChatu8TabVisible("log")) {
+          const logTextarea = document.getElementById("ch-log-textarea");
+          if (logTextarea) {
+            logTextarea.value = extension_settings3[extensionName].log || "";
+            logTextarea.scrollTop = 0;
+          }
         }
       }
       window.addEventListener("beforeunload", () => {
@@ -8825,12 +8852,20 @@ async function exportLogsWithHistory() {
   lines.push("========================================");
   return lines.join("\n");
 }
+var _sendBuCachedResult = false;
+var _sendBuCachedAt = -1e9;
 function checkSendBuClass() {
+  const now = typeof performance !== "undefined" && typeof performance.now === "function" ? performance.now() : Date.now();
+  if (now - _sendBuCachedAt < 32) {
+    return _sendBuCachedResult;
+  }
   const sendButton = document.getElementById("send_but");
   const stopButton = document.getElementById("mes_stop");
-  const isSendHidden = !sendButton || getComputedStyle(sendButton).display === "none";
-  const isStopVisible = stopButton && getComputedStyle(stopButton).display !== "none";
-  return isSendHidden || isStopVisible;
+  const isSendHidden = !sendButton || sendButton.style?.display === "none" || getComputedStyle(sendButton).display === "none";
+  const isStopVisible = Boolean(stopButton && stopButton.style?.display !== "none" && getComputedStyle(stopButton).display !== "none");
+  _sendBuCachedResult = isSendHidden || isStopVisible;
+  _sendBuCachedAt = now;
+  return _sendBuCachedResult;
 }
 function isPluginEnabled() {
   const scriptEnabled = extension_settings3[extensionName]?.scriptEnabled;
@@ -9712,6 +9747,7 @@ async function countTokens(messages, model) {
 }
 function _flushLogDomUpdate() {
   _logDomLastUpdate = Date.now();
+  if (!isChatu8TabVisible("log")) return;
   const logTextarea = document.getElementById("ch-log-textarea");
   if (!logTextarea) return;
   const MAX_LOG_LENGTH = 45e3;
@@ -9731,6 +9767,9 @@ function _flushLogDomUpdate() {
   logTextarea.scrollTop = logTextarea.scrollHeight;
 }
 function scheduleLogDomUpdate(immediate = false) {
+  if (!immediate && !isChatu8TabVisible("log")) {
+    return;
+  }
   if (immediate) {
     if (_logDomUpdateTimer !== null) {
       clearTimeout(_logDomUpdateTimer);
@@ -9765,13 +9804,16 @@ function addLog(message) {
     if (_pendingLogBuffer.length > 1e3) {
       _pendingLogBuffer = _pendingLogBuffer.slice(-800);
     }
-    scheduleLogDomUpdate();
+    if (isChatu8TabVisible("log")) {
+      scheduleLogDomUpdate();
+    }
     return;
   }
   if (!extension_settings3[extensionName].log) {
     extension_settings3[extensionName].log = "";
   }
   extension_settings3[extensionName].log += logEntry;
+  let wasTrimmed = false;
   if (extension_settings3[extensionName].log.length > MAX_LOG_STORE_CHARS) {
     let trimmed = extension_settings3[extensionName].log.substring(extension_settings3[extensionName].log.length - LOG_ROLLING_TRIM_TARGET);
     const newlineIdx = trimmed.indexOf("\n");
@@ -9779,15 +9821,22 @@ function addLog(message) {
       trimmed = trimmed.substring(newlineIdx + 1);
     }
     extension_settings3[extensionName].log = "\uFF08...\u65E9\u671F\u65E5\u5FD7\u5DF2\u81EA\u52A8\u6EDA\u52A8\u622A\u65AD\uFF0C\u4FDD\u7559\u6700\u65B0\u8BE6\u7EC6\u8BCA\u65AD\u8BB0\u5F55...\uFF09\n" + trimmed;
+    wasTrimmed = true;
   }
   const state3 = ensureLogStateContainer();
   if (state3.activeSessionId) {
     updateSessionMeta(state3.activeSessionId, (session) => {
       session.updatedAt = getNow();
-      session.entryCount = extension_settings3[extensionName].log.split("\n").filter(Boolean).length;
+      if (wasTrimmed || !Number.isFinite(session.entryCount)) {
+        session.entryCount = countNonEmptyLines(extension_settings3[extensionName].log);
+      } else {
+        session.entryCount = (session.entryCount || 0) + countNonEmptyLines(logEntry);
+      }
     });
   }
-  scheduleLogDomUpdate();
+  if (isChatu8TabVisible("log")) {
+    scheduleLogDomUpdate();
+  }
   schedulePersist();
 }
 function clearLog() {
@@ -12332,15 +12381,19 @@ function showSettingsPanel() {
     return;
   }
   logJSZipStatus();
+  panel.css("display", "grid");
   const lastTab = settings3.lastTab || "main";
   const lastTabLink = panel.find(`.st-chatu8-nav-link[data-tab="${lastTab}"]`);
   const lastTabHidden = lastTabLink.length && lastTabLink[0].style.display === "none";
-  if (lastTabLink.length && !lastTabHidden) {
-    lastTabLink.click();
-  } else {
-    panel.find('.st-chatu8-nav-link[data-tab="main"]').click();
+  const targetLink = lastTabLink.length && !lastTabHidden ? lastTabLink : panel.find('.st-chatu8-nav-link[data-tab="main"]');
+  const targetTab = targetLink.data("tab") || "main";
+  const wasAlreadyActive = targetLink.hasClass("active");
+  if (!wasAlreadyActive) {
+    targetLink.click();
   }
-  panel.css("display", "grid");
+  if (typeof window.__stChatu8OnModalPanelOpen === "function") {
+    window.__stChatu8OnModalPanelOpen(targetTab, wasAlreadyActive);
+  }
   applySettingsPanelMobileLayout();
   if (!settingsPanelResizeHandler) {
     settingsPanelResizeHandler = () => {
@@ -14270,14 +14323,20 @@ function injectButtonStyleToDocument(targetDoc) {
     styleEl.textContent = currentButtonStyleCSS;
   }
 }
+var _lastButtonStyleSignature = "";
 function applyGenerateButtonStyle(styleName, isDark = true) {
   const styleId = "st-chatu8-generate-btn-style";
   let styleEl = document.getElementById(styleId);
+  const sig = `${styleName}|${isDark ? 1 : 0}`;
+  if (styleEl && _lastButtonStyleSignature === sig && currentButtonStyleCSS) {
+    return;
+  }
   if (!styleEl) {
     styleEl = document.createElement("style");
     styleEl.id = styleId;
     document.head.appendChild(styleEl);
   }
+  _lastButtonStyleSignature = sig;
   let css = "";
   const btnSelector = ".st-chatu8-image-button";
   const keyframes = `
@@ -15577,7 +15636,9 @@ function applyGenerateButtonStyle(styleName, isDark = true) {
       css += "";
       break;
   }
-  styleEl.textContent = css;
+  if (styleEl.textContent !== css) {
+    styleEl.textContent = css;
+  }
   currentButtonStyleCSS = css;
 }
 var currentButtonStyleCSS;
@@ -15607,17 +15668,23 @@ function injectFrameStyleToDocument(targetDoc) {
     styleEl.textContent = currentFrameStyleCSS;
   }
 }
+var _lastFrameStyleSignature = "";
 function applyImageFrameStyle(styleName, isDark = true) {
   const styleId = "st-chatu8-image-frame-style";
   let styleEl = document.getElementById(styleId);
+  const settings3 = extension_settings6[extensionName];
+  const alignment = settings3?.imageAlignment || "center";
+  const imageSizeScale = settings3?.imageSizeScale || "100";
+  const sig = `${styleName}|${isDark ? 1 : 0}|${alignment}|${imageSizeScale}`;
+  if (styleEl && _lastFrameStyleSignature === sig && currentFrameStyleCSS) {
+    return;
+  }
   if (!styleEl) {
     styleEl = document.createElement("style");
     styleEl.id = styleId;
     document.head.appendChild(styleEl);
   }
-  const settings3 = extension_settings6[extensionName];
-  const alignment = settings3?.imageAlignment || "center";
-  const imageSizeScale = settings3?.imageSizeScale || "100";
+  _lastFrameStyleSignature = sig;
   let css = "";
   const containerSelector = ".st-chatu8-image-container";
   const imgSelector = `${containerSelector} img, ${containerSelector} video`;
@@ -15838,7 +15905,9 @@ function applyImageFrameStyle(styleName, isDark = true) {
             `;
       break;
   }
-  styleEl.textContent = css;
+  if (styleEl.textContent !== css) {
+    styleEl.textContent = css;
+  }
   currentFrameStyleCSS = css;
 }
 var currentFrameStyleCSS;
@@ -25034,8 +25103,10 @@ function onProfileSelectChange() {
     if (customBodyParamsTextarea && customBodyParamsTextarea.length > 0) {
       customBodyParamsTextarea.val(profile.custom_body_params || "");
     }
-    extension_settings19[extensionName].current_llm_profile = profileName;
-    saveSettingsDebounced11();
+    if (extension_settings19[extensionName].current_llm_profile !== profileName) {
+      extension_settings19[extensionName].current_llm_profile = profileName;
+      saveSettingsDebounced11();
+    }
   }
 }
 function updateModelParamControlsState() {
@@ -25080,8 +25151,10 @@ function onTestContextSelectChange() {
       context = migratedContext;
     }
     renderPresetEntries(context.entries || []);
-    extension_settings19[extensionName].current_test_context_profile = contextName;
-    saveSettingsDebounced11();
+    if (extension_settings19[extensionName].current_test_context_profile !== contextName) {
+      extension_settings19[extensionName].current_test_context_profile = contextName;
+      saveSettingsDebounced11();
+    }
   }
 }
 function updateToolCallUIVisibility() {
@@ -29820,30 +29893,26 @@ async function loadTransformersIsolated() {
   if (transformersLoadPromise) return transformersLoadPromise;
   const scriptSrc = `${extensionFolderPath}/transformers.min.js`;
   const absoluteScriptSrc = new URL(scriptSrc, window.location.href).href;
-  try {
-    await fetch(absoluteScriptSrc);
-  } catch (e) {
-    console.warn("[st-chatu8] transformers pre-fetch failed, falling back to direct import", e);
-  }
-  const originalDefine = window.define;
-  const originalModule = window.module;
-  const originalExports = window.exports;
-  window.define = void 0;
-  window.module = void 0;
-  window.exports = void 0;
-  try {
-    const transformers = await import(absoluteScriptSrc);
-    transformersLoadPromise = transformers;
-    return transformers;
-  } catch (error) {
-    console.error("[st-chatu8] transformers load failed", error);
-    transformersLoadPromise = null;
-    throw error;
-  } finally {
-    window.define = originalDefine;
-    window.module = originalModule;
-    window.exports = originalExports;
-  }
+  transformersLoadPromise = (async () => {
+    const originalDefine = window.define;
+    const originalModule = window.module;
+    const originalExports = window.exports;
+    window.define = void 0;
+    window.module = void 0;
+    window.exports = void 0;
+    try {
+      return await import(absoluteScriptSrc);
+    } catch (error) {
+      console.error("[st-chatu8] transformers load failed", error);
+      transformersLoadPromise = null;
+      throw error;
+    } finally {
+      window.define = originalDefine;
+      window.module = originalModule;
+      window.exports = originalExports;
+    }
+  })();
+  return transformersLoadPromise;
 }
 async function initNovelAITokenizer() {
   if (tokenizer) return;
@@ -30405,6 +30474,7 @@ function bindOutfitFieldListeners() {
   });
 }
 async function updateOutfitTokenCounts() {
+  if (!isChatu8TabVisible("character")) return;
   let totalTokens = 0;
   const tokenCounts = {};
   const tokenFields = ["upperBody", "upperBodyBack", "fullBody", "fullBodyBack"];
@@ -30433,6 +30503,7 @@ async function updateOutfitTokenCounts() {
 }
 function debouncedUpdateOutfitTokenCounts() {
   clearTimeout(outfitTokenCalcTimeout);
+  if (!isChatu8TabVisible("character")) return;
   outfitTokenCalcTimeout = setTimeout(updateOutfitTokenCounts, 300);
 }
 function cleanTagForTranslation(tag) {
@@ -34034,6 +34105,7 @@ function handleCharacterVisualSelect() {
   });
 }
 async function updateTokenCounts() {
+  if (!isChatu8TabVisible("character")) return;
   let totalTokens = 0;
   const tokenCounts = {};
   const tokenFields = CHARACTER_FIELDS.filter((f) => !["nameCN", "nameEN"].includes(f));
@@ -34069,6 +34141,7 @@ async function updateTokenCounts() {
 }
 function debouncedUpdateTokenCounts() {
   clearTimeout(tokenCalcTimeout);
+  if (!isChatu8TabVisible("character")) return;
   tokenCalcTimeout = setTimeout(updateTokenCounts, 300);
 }
 function bindCharacterFieldListeners() {
@@ -39495,12 +39568,24 @@ __export(llm_exports, {
   populateRequestTypeSelects: () => populateRequestTypeSelects,
   updateCombinedPrompt: () => updateCombinedPrompt
 });
+var _llmInitialDataLoaded = false;
+function ensureLLMInitialDataLoaded() {
+  if (_llmInitialDataLoaded) return;
+  _llmInitialDataLoaded = true;
+  loadInitialData();
+}
 function initLLMSettings() {
+  const rawHistoryDepth = extension_settings19[extensionName].llm_history_depth ?? 0;
+  extension_settings19[extensionName].llm_history_depth = Math.min(5, Math.max(0, parseInt(rawHistoryDepth, 10) || 0));
+  _llmInitialDataLoaded = false;
   cacheDOMElements();
   bindUIEvents();
   registerEventListeners();
   registerCharDataImportListener();
-  loadInitialData();
+  window.__stChatu8EnsureLLMUiLoaded = ensureLLMInitialDataLoaded;
+  if (isChatu8ModalVisible()) {
+    ensureLLMInitialDataLoaded();
+  }
 }
 var init_llm = __esm({
   "utils/settings/llm.js"() {
@@ -57940,6 +58025,7 @@ function observeIframeContent(iframe) {
         if (shouldIgnoreIframeMutations(mutations)) {
           return;
         }
+        __chatu8ActivityTracker.bumpDom();
         scheduleReprocess();
       });
       observer.observe(iframeBody, {
@@ -57947,6 +58033,7 @@ function observeIframeContent(iframe) {
         subtree: true,
         characterData: true
       });
+      __chatu8ActivityTracker.bumpDom();
       iframeObserverState.set(iframe, {
         observer,
         doc: iframeDoc
@@ -57984,6 +58071,9 @@ function initializeMainDocumentObserver() {
       return;
     }
     mainDocumentObserver = new MutationObserver((mutations) => {
+      if (!shouldIgnoreIframeMutations(mutations)) {
+        __chatu8ActivityTracker.bumpDom();
+      }
       const hasIframeMutation = mutations.some((mutation) => {
         const changedNodes = [...mutation.addedNodes, ...mutation.removedNodes];
         return changedNodes.some((node) => {
@@ -58003,6 +58093,9 @@ function initializeMainDocumentObserver() {
       childList: true,
       subtree: true
     });
+    const bumpViewport = () => __chatu8ActivityTracker.bumpViewport();
+    document.addEventListener("scroll", bumpViewport, { capture: true, passive: true });
+    window.addEventListener("resize", bumpViewport, { passive: true });
   };
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", startObserving, { once: true });
@@ -93737,6 +93830,9 @@ function updateLogView() {
   const logTextarea = document.getElementById("ch-log-textarea");
   if (logTextarea) {
     let displayLog = getLog();
+    if (!_logInitialized && _pendingLogBuffer.length > 0) {
+      displayLog = (displayLog || "") + _pendingLogBuffer.join("");
+    }
     const MAX_LOG_LENGTH = 45e3;
     const TRIM_TARGET_LENGTH = 38e3;
     if (displayLog.length > MAX_LOG_LENGTH) {
@@ -94598,7 +94694,9 @@ function escapeHtml4(text) {
 }
 function initLogSettings(settingsModal) {
   initializeLogPersistence().then(() => {
-    updateLogView();
+    if (isChatu8TabVisible("log")) {
+      updateLogView();
+    }
   }).catch((error) => {
     console.error("[LogSettings] \u521D\u59CB\u5316\u65E5\u5FD7\u6301\u4E45\u5316\u5931\u8D25:", error);
   });
@@ -94619,9 +94717,11 @@ function initLogSettings(settingsModal) {
   });
   settingsModal.find("#ch-reset-gen-stats").on("click", handleResetGenStats);
   initTaskManager(settingsModal);
-  updateDebugStatus();
-  updateErrorStats();
-  updateImageGenStats();
+  if (isChatu8TabVisible("log")) {
+    updateDebugStatus();
+    updateErrorStats();
+    updateImageGenStats();
+  }
 }
 
 // utils/ui.js
@@ -95220,13 +95320,19 @@ function initPromptSettings(settingsModal, settings3) {
       let tokenCalcTimeout2;
       const debouncedUpdateTokens = () => {
         clearTimeout(tokenCalcTimeout2);
-        tokenCalcTimeout2 = setTimeout(updateTokens, 300);
+        if (!isChatu8TabVisible("novelai")) return;
+        tokenCalcTimeout2 = setTimeout(() => {
+          if (isChatu8TabVisible("novelai")) {
+            updateTokens();
+          }
+        }, 300);
       };
+      window.__stChatu8RefreshNovelaiTokens = debouncedUpdateTokens;
       $(`#fixedPrompt${suffix}, #fixedPrompt_end${suffix}, #negativePrompt${suffix}`).on("input", debouncedUpdateTokens);
       $(`#AQT_novelai, #UCP_novelai, #novelaimode`).on("change", debouncedUpdateTokens);
-      setTimeout(debouncedUpdateTokens, 200);
-      setTimeout(debouncedUpdateTokens, 1e3);
-      setTimeout(debouncedUpdateTokens, 2e3);
+      if (isChatu8TabVisible("novelai")) {
+        debouncedUpdateTokens();
+      }
     }
   });
 }
@@ -100451,7 +100557,16 @@ function initBananaUI(settingsModal) {
   populateDropdown();
   populateEditPresetDropdown();
   populateVideoPresetDropdown();
-  loadPreset(bananaSettings.conversationPresetId);
+  let _bananaPresetLoaded = false;
+  const ensureBananaPresetLoaded = () => {
+    if (_bananaPresetLoaded) return;
+    _bananaPresetLoaded = true;
+    loadPreset(getBananaSettings().conversationPresetId);
+  };
+  window.__stChatu8EnsureBananaPresetLoaded = ensureBananaPresetLoaded;
+  if (isChatu8TabVisible("banana")) {
+    ensureBananaPresetLoaded();
+  }
   updateVisibility();
   initBananaPromptReplace();
 }
@@ -102775,10 +102890,15 @@ function initRunningHubUI(settingsModal) {
         `;
     $consumptionContainer.show().html(html);
   }
-  renderRunningHubKeyConsumptionSummary();
+  window.__stChatu8RefreshRunningHubSummary = renderRunningHubKeyConsumptionSummary;
+  if (isChatu8TabVisible("runninghub")) {
+    renderRunningHubKeyConsumptionSummary();
+  }
   if (eventSource33 && typeof eventSource33.on === "function") {
     eventSource33.on("rh_consumption_updated", () => {
-      renderRunningHubKeyConsumptionSummary();
+      if (isChatu8TabVisible("runninghub")) {
+        renderRunningHubKeyConsumptionSummary();
+      }
     });
   }
   $(document).off("change.rh_local_limit input.rh_local_limit", ".rh-local-limit-input").on("change.rh_local_limit", ".rh-local-limit-input", function() {
@@ -107237,7 +107357,9 @@ function initVideoAssets() {
       processImageFile(files[0]);
     }
   });
-  renderAssetsList();
+  if (isChatu8TabVisible("video_assets")) {
+    renderAssetsList();
+  }
   isInitialized4 = true;
 }
 function updatePrivacyModeUI() {
@@ -110378,7 +110500,12 @@ function removeDocumentGestureEvents(doc = document) {
   }
   doc._gestureEventsInitialized = false;
 }
-function scanGestureElements() {
+var _lastGestureScanDomVersion = 0;
+function scanGestureElements(force = false) {
+  if (!force && (document.hidden || _lastGestureScanDomVersion === __chatu8ActivityTracker.domVersion)) {
+    return;
+  }
+  _lastGestureScanDomVersion = __chatu8ActivityTracker.domVersion;
   initDocumentGestureEvents(document);
   const mesTextElements = document.getElementsByClassName("mes_text");
   for (const element of mesTextElements) {
@@ -110405,12 +110532,13 @@ function initGestureMonitor() {
   console.log("[\u624B\u52BF\u76D1\u63A7] ====== \u521D\u59CB\u5316 (10x10 \u6B63\u65B9\u5F62\u5316\u7F51\u683C) ======");
   console.log("[\u624B\u52BF\u76D1\u63A7] \u7279\u6027: \u5F3A\u5236\u62C9\u4F38\u4E3A\u6B63\u65B9\u5F62 + \u81A8\u80C0\u5BB9\u9519 + \u52A8\u6001\u6A21\u677F");
   if (gesturePollingTimer) return;
-  scanGestureElements();
+  scanGestureElements(true);
   gesturePollingTimer = setInterval(scanGestureElements, 3e3);
   console.log("[\u624B\u52BF\u76D1\u63A7] \u2713 \u5DF2\u542F\u52A8");
 }
 function stopGestureMonitor() {
   console.log("[\u624B\u52BF\u76D1\u63A7] ====== \u505C\u6B62\u76D1\u63A7 ======");
+  _lastGestureScanDomVersion = 0;
   if (gesturePollingTimer) {
     clearInterval(gesturePollingTimer);
     gesturePollingTimer = null;
@@ -111029,7 +111157,12 @@ function bindClickTrigger(element, doc = document) {
   }, { capture: true, passive: false });
   console.log("[\u70B9\u51FB\u89E6\u53D1] \u2713 \u5DF2\u7ED1\u5B9A:", element.className || element.tagName);
 }
-function scanClickTriggerElements() {
+var _lastClickScanDomVersion = 0;
+function scanClickTriggerElements(force = false) {
+  if (!force && (document.hidden || _lastClickScanDomVersion === __chatu8ActivityTracker.domVersion)) {
+    return;
+  }
+  _lastClickScanDomVersion = __chatu8ActivityTracker.domVersion;
   const mesTextElements = document.getElementsByClassName("mes_text");
   let count = 0;
   let alreadyBound = 0;
@@ -111077,7 +111210,7 @@ function initClickTriggerMonitor() {
     }
   }, 3e3);
   try {
-    scanClickTriggerElements();
+    scanClickTriggerElements(true);
   } catch (e) {
     console.error("[\u70B9\u51FB\u89E6\u53D1] \u521D\u59CB\u626B\u63CF\u51FA\u9519:", e);
   }
@@ -111085,6 +111218,7 @@ function initClickTriggerMonitor() {
 }
 function stopClickTriggerMonitor() {
   console.log("[\u70B9\u51FB\u89E6\u53D1] ====== \u505C\u6B62\u76D1\u63A7 ======");
+  _lastClickScanDomVersion = 0;
   if (clickPollingTimer) {
     clearInterval(clickPollingTimer);
     clickPollingTimer = null;
@@ -116869,15 +117003,13 @@ async function initUI({ check_update: check_update2 }) {
     existingPanel.remove();
   }
   settings2 = extension_settings116[extensionName];
-  try {
-    await initJiuguanStorage();
-  } catch (error) {
+  const jiuguanStoragePromise = initJiuguanStorage().catch((error) => {
     console.error("[UI] \u521D\u59CB\u5316 jiuguanStorage \u5931\u8D25:", error);
-  }
+  });
   const link = document.createElement("link");
   link.rel = "stylesheet";
   link.type = "text/css";
-  link.href = `${extensionFolderPath}/style.css`;
+  link.href = `${extensionFolderPath}/style.css?v=${CHATU8_ASSET_VERSION}`;
   document.head.appendChild(link);
   try {
     const response = await fetch(`${extensionFolderPath}/settings.html`);
@@ -116886,10 +117018,15 @@ async function initUI({ check_update: check_update2 }) {
     document.body.insertAdjacentHTML("beforeend", settingsHtml);
   } catch (error) {
     console.error("Chatu8 UI Error: Could not load main settings panel.", error);
+    await jiuguanStoragePromise;
     return;
   }
   const tabContentContainer = document.querySelector("#ch-settings-modal .st-chatu8-content");
-  if (!await loadAllTabsContent(tabContentContainer)) {
+  const [tabsLoaded] = await Promise.all([
+    loadAllTabsContent(tabContentContainer),
+    jiuguanStoragePromise
+  ]);
+  if (!tabsLoaded) {
     return;
   }
   async function loadSettingsIntoUI() {
@@ -117405,6 +117542,39 @@ async function initUI({ check_update: check_update2 }) {
       checkbox.prop("checked", !checkbox.prop("checked")).trigger("change");
     }
   });
+  function refreshTabContentOnActivate(tabId, targetTabEl) {
+    const targetTab = targetTabEl && targetTabEl.length ? targetTabEl : settingsModal.find(`#st-chatu8-tab-${tabId}`);
+    if (!targetTab.length) return;
+    if (tabId === "log") {
+      updateLogView();
+      updateErrorStats();
+      updateImageGenStats();
+    } else if (tabId === "novelai") {
+      updateNovelaiModelUIState();
+      updateNovelaiOtherSiteVisibility();
+      window.__stChatu8RefreshNovelaiTokens?.();
+    } else if (tabId === "character") {
+      refreshCharacterSettings(targetTab);
+    } else if (tabId === "banana") {
+      window.__stChatu8EnsureBananaPresetLoaded?.();
+    } else if (tabId === "runninghub") {
+      window.__stChatu8RefreshRunningHubSummary?.();
+    } else if (tabId === "llm") {
+      window.__stChatu8EnsureLLMUiLoaded?.();
+    } else if (tabId === "video_assets") {
+      renderAssetsList();
+    } else if (tabId === "video_asset_gen") {
+      refreshVideoAssetGenUI();
+    } else if (tabId === "knowledgeBase") {
+      refreshKnowledgeBaseSettings(targetTab);
+    }
+  }
+  window.__stChatu8OnModalPanelOpen = (tabId, wasAlreadyActive) => {
+    window.__stChatu8EnsureLLMUiLoaded?.();
+    if (wasAlreadyActive) {
+      refreshTabContentOnActivate(tabId);
+    }
+  };
   settingsModal.find(".st-chatu8-nav-link").on("click", function(e) {
     e.preventDefault();
     const tabId = $(this).data("tab");
@@ -117418,21 +117588,8 @@ async function initUI({ check_update: check_update2 }) {
     const targetTab = settingsModal.find(`#st-chatu8-tab-${tabId}`);
     if (targetTab.length) {
       targetTab.addClass("active");
-      if (tabId === "log") {
-        updateLogView();
-        updateErrorStats();
-        updateImageGenStats();
-      } else if (tabId === "novelai") {
-        updateNovelaiModelUIState();
-        updateNovelaiOtherSiteVisibility();
-      } else if (tabId === "character") {
-        refreshCharacterSettings(targetTab);
-      } else if (tabId === "video_assets") {
-        renderAssetsList();
-      } else if (tabId === "video_asset_gen") {
-        refreshVideoAssetGenUI();
-      } else if (tabId === "knowledgeBase") {
-        refreshKnowledgeBaseSettings(targetTab);
+      if (isChatu8ModalVisible()) {
+        refreshTabContentOnActivate(tabId, targetTab);
       }
     }
     settings2.lastTab = tabId;
@@ -117445,12 +117602,8 @@ async function initUI({ check_update: check_update2 }) {
     settingsModal.find(".st-chatu8-content > .st-chatu8-tab-content").removeClass("active");
     const initialTabContent = settingsModal.find(`#st-chatu8-tab-${lastTabId}`);
     initialTabContent.addClass("active");
-    if (lastTabId === "log") {
-      updateLogView();
-      updateErrorStats();
-      updateImageGenStats();
-    } else if (lastTabId === "knowledgeBase") {
-      refreshKnowledgeBaseSettings(initialTabContent);
+    if (isChatu8ModalVisible()) {
+      refreshTabContentOnActivate(lastTabId, initialTabContent);
     }
   } else if (settingsModal.find(".st-chatu8-nav-link.active").length === 0) {
     const firstLink = settingsModal.find(".st-chatu8-nav-link").first();
@@ -118115,19 +118268,15 @@ async function initUI({ check_update: check_update2 }) {
     centerFabPosition();
     showToast("\u667A\u7ED8\u59EC\u4F4D\u7F6E\u5DF2\u91CD\u7F6E\u5230\u5C4F\u5E55\u4E2D\u592E", "success");
   });
+  const ignoreIDSet = /* @__PURE__ */ new Set(ignoreIDs);
   allIDs.forEach((key) => {
-    if (ignoreIDs.includes(key)) return;
-    const selector = generationTabs3.reduce((acc, mode) => {
-      const suffix = getSuffix(mode);
-      if (document.getElementById(key + suffix)) {
-        acc.push(`#${key}${suffix}`);
-      }
-      return acc;
-    }, [`#${key}`]).join(", ");
-    const element = $(selector);
-    if (element.length) {
-      const elType = element.prop("type");
-      const event = elType === "text" || elType === "password" || elType === "number" || element.is("textarea") ? "input change" : "change";
+    if (ignoreIDSet.has(key)) return;
+    const matchedEls = collectBoundSettingElements(key, generationTabs3, getSuffix, document);
+    if (matchedEls.length) {
+      const element = $(matchedEls);
+      const firstEl = matchedEls[0];
+      const elType = firstEl.type;
+      const event = elType === "text" || elType === "password" || elType === "number" || firstEl.tagName === "TEXTAREA" ? "input change" : "change";
       element.on(event, function() {
         let value;
         if (elType === "checkbox") {
@@ -118536,7 +118685,7 @@ async function loadJSZipIsolated(scriptSrc) {
 }
 async function loadIsolatedUmdLibrary(scriptSrc, globalName) {
   const absoluteScriptSrc = new URL(scriptSrc, window.location.href).href;
-  const response = await fetch(absoluteScriptSrc, { cache: "no-cache" });
+  const response = await fetch(absoluteScriptSrc, { cache: "default" });
   if (!response.ok) {
     throw new Error(`[st-chatu8] Failed to fetch ${globalName} source: ${response.status} ${response.statusText}`);
   }
@@ -118919,22 +119068,41 @@ async function check_update() {
   reload();
   return true;
 }
+var _lastChenkSignature = "";
+var _lastChenkDomVersion = 0;
+var _lastChenkViewportVersion = 0;
 async function chenk() {
+  if (typeof document !== "undefined" && document.hidden) {
+    return;
+  }
+  const currentMode = extension_settings119[extensionName]?.mode || "";
+  const enabled = isPluginEnabled();
+  const sig = `${enabled ? 1 : 0}|${currentMode}`;
+  const domVer = __chatu8ActivityTracker.domVersion;
+  const viewVer = __chatu8ActivityTracker.viewportVersion;
+  if (sig === _lastChenkSignature && domVer === _lastChenkDomVersion && viewVer === _lastChenkViewportVersion) {
+    return;
+  }
   if (checkSendBuClass()) {
     return;
   }
+  _lastChenkSignature = sig;
+  _lastChenkDomVersion = domVer;
+  _lastChenkViewportVersion = viewVer;
   replaceWithcomfyui();
   replaceWithBanana();
   replaceWithRunningHub();
   replaceWithnovelai();
   replaceWithSd();
 }
-await loadJSZip().then(() => {
-  console.log("Initializing..JSZip.");
-});
-await loadcrypto().then(() => {
-  console.log("Initializing..CryptoJS.");
-});
+await Promise.all([
+  loadJSZip().then(() => {
+    console.log("Initializing..JSZip.");
+  }),
+  loadcrypto().then(() => {
+    console.log("Initializing..CryptoJS.");
+  })
+]);
 if (typeof window !== "undefined" && typeof window.requestIdleCallback === "function") {
   window.requestIdleCallback(() => {
     loadmsgpack().catch(() => {
@@ -119006,7 +119174,7 @@ main();
 function loadCSS(url) {
   const link = document.createElement("link");
   link.rel = "stylesheet";
-  link.href = `${extensionFolderPath}/${url}?t=${(/* @__PURE__ */ new Date()).getTime()}`;
+  link.href = `${extensionFolderPath}/${url}?v=${CHATU8_ASSET_VERSION}`;
   document.head.appendChild(link);
 }
 async function main() {
@@ -119055,7 +119223,17 @@ async function main() {
   initializeASR();
   setTimeout(addNewElement, 2e3);
   setInterval(chenk, 4e3);
-  await checkForUpdates2();
+  if (typeof window !== "undefined" && typeof window.requestIdleCallback === "function") {
+    window.requestIdleCallback(() => {
+      checkForUpdates2().catch(() => {
+      });
+    }, { timeout: 5e3 });
+  } else {
+    setTimeout(() => {
+      checkForUpdates2().catch(() => {
+      });
+    }, 1500);
+  }
 }
 function addNewElement() {
   const targetElement = document.querySelector("#option_toggle_AN");

@@ -119,3 +119,5 @@ for (const [name, start, end] of callers) {
       ['do-not-log-fixture-key-1', 'do-not-log-fixture-key-2']);
   });
 }
+
+import './startup-perf.test.mjs';
