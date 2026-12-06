@@ -6,7 +6,16 @@ import {
   collectBoundSettingElements,
   dedupeCandidateServerPaths,
   countNonEmptyLines,
-  createActivityVersionTracker
+  createActivityVersionTracker,
+  extractBase64Payload,
+  decodeDataUrlOrBase64ToArrayBuffer,
+  tryCreateBlobUrlFromDataUrlSync,
+  shouldParseStreamPregen,
+  createTrailingThrottle,
+  selectLargestZipMediaEntry,
+  buildFastPayloadKey,
+  createReferenceImageCache,
+  createPollingStatusLogGate
 } from "./perf-helpers.mjs";
 var __chatu8ActivityTracker = createActivityVersionTracker();
 /**
@@ -3620,14 +3629,34 @@ function tailCancel(id) {
   }
   return count;
 }
+function hasPendingTailJob(name) {
+  const state3 = _tailState;
+  if (!state3 || !Array.isArray(state3.jobs) || state3.jobs.length === 0) return false;
+  for (let i = 0; i < state3.jobs.length; i++) {
+    const item = state3.jobs[i];
+    if (item && !item.canceled && (!name || item.name === name)) {
+      return true;
+    }
+  }
+  return false;
+}
 function tailKick() {
   const state3 = getTailState();
   if (state3.running || state3.scheduled || state3.paused || state3.jobs.length === 0 || state3.flushing) return;
   state3.scheduled = true;
+  const activeGenBusy = typeof currentlyGenerating !== "undefined" && currentlyGenerating && currentlyGenerating.size > 0;
+  const kickDelayMs = activeGenBusy ? 180 : 24;
   setTimeout(() => {
-    state3.scheduled = false;
-    tailRun();
-  }, 0);
+    const invokeRun = () => {
+      state3.scheduled = false;
+      tailRun();
+    };
+    if (!state3.flushing && typeof window !== "undefined" && typeof window.requestIdleCallback === "function") {
+      window.requestIdleCallback(invokeRun, { timeout: activeGenBusy ? 600 : 300 });
+    } else {
+      invokeRun();
+    }
+  }, kickDelayMs);
 }
 function tailNotify(job, error) {
   if (!error) {
@@ -4599,7 +4628,9 @@ async function ensureCryptoLib() {
   }
   return cryptoLib;
 }
-async function getItemImg(tag, index = null) {
+async function getItemImg(tag, index = null, options = {}) {
+  const existsOnly = options?.existsOnly === true;
+  const preferUrl = options?.preferUrl === true;
   const cryptoLib = await ensureCryptoLib();
   if (!cryptoLib || !cryptoLib.MD5) {
     console.warn("[DB] CryptoJS \u5C1A\u672A\u5C31\u7EEA\uFF0C\u6682\u65E0\u6CD5\u89E3\u6790\u56FE\u7247MD5:", tag);
@@ -4617,19 +4648,29 @@ async function getItemImg(tag, index = null) {
   if (merged.images.length === 0) {
     return [false, change, false, false, "", video, activeMode];
   }
-  console.log(`[DB] \u83B7\u53D6\u56FE\u7247 ${tag}...`, merged.currentIndex);
+  if (!existsOnly) {
+    console.log(`[DB] \u83B7\u53D6\u56FE\u7247 ${tag}...`, merged.currentIndex);
+  }
   let finalIndex = index;
   if (finalIndex === null || finalIndex === void 0) {
     finalIndex = merged.currentIndex;
   }
   if (finalIndex < 0) finalIndex = 0;
   if (finalIndex >= merged.images.length) finalIndex = merged.images.length - 1;
-  await syncIndexToStorage(md5, finalIndex, merged.images);
+  if (!existsOnly) {
+    await syncIndexToStorage(md5, finalIndex, merged.images);
+  }
   const imageEntry = merged.images[finalIndex];
   if (!imageEntry) return [false, change, false, false, "", video, activeMode];
   const isVideo = imageEntry.isVideo || false;
   const originalUrl = imageEntry.originalUrl || "";
   if (imageEntry.source === "server" && imageEntry.path) {
+    if (existsOnly) {
+      return [true, change, finalIndex, isVideo, originalUrl, video, activeMode];
+    }
+    if (preferUrl) {
+      return [imageEntry.path, change, finalIndex, isVideo, originalUrl, video, activeMode];
+    }
     try {
       const response = await fetch(imageEntry.path);
       if (response.ok) {
@@ -4641,22 +4682,71 @@ async function getItemImg(tag, index = null) {
       console.error("Failed to fetch image from server:", error);
     }
   } else if (imageEntry.source === "db" && imageEntry.uuid) {
+    if (existsOnly) {
+      return [true, change, finalIndex, isVideo, originalUrl, video, activeMode];
+    }
     const imageData = await storeReadOnly(imageEntry.uuid);
     if (imageData && imageData.data) {
       const mimeType = imageEntry.format ? formatToMimeType(imageEntry.format, isVideo) : detectMimeFromBuffer(imageData.data, isVideo);
+      if (preferUrl && !isVideo && typeof Blob === "function") {
+        const urlApi = typeof window !== "undefined" && (window.top?.URL || window.URL) || (typeof URL !== "undefined" ? URL : null);
+        if (urlApi && typeof urlApi.createObjectURL === "function") {
+          const blobUrl = urlApi.createObjectURL(new Blob([imageData.data], { type: mimeType }));
+          return [blobUrl, change, finalIndex, isVideo, originalUrl, video, activeMode];
+        }
+      }
       const mediaBase64 = `data:${mimeType};base64,` + arrayBufferToBase64(imageData.data);
       return [mediaBase64, change, finalIndex, isVideo, originalUrl, video, activeMode];
     }
   }
   return [false, false, false, false, "", "", ""];
 }
+var _deferredStegoTimer = null;
+var _deferredMetadataTimer = null;
+var _deferredMetadataPayload = null;
+function cancelDeferredStegoSync() {
+  if (_deferredStegoTimer !== null) {
+    clearTimeout(_deferredStegoTimer);
+    _deferredStegoTimer = null;
+  }
+}
+function scheduleDeferredStegoSync(delayMs = 600) {
+  cancelDeferredStegoSync();
+  _deferredStegoTimer = setTimeout(() => {
+    _deferredStegoTimer = null;
+    flushSettingsSave();
+    updateStegoImage().catch((err) => console.error("[Stego] \u5EF6\u8FDF\u5408\u5E76\u9690\u5199\u66F4\u65B0\u5931\u8D25:", err));
+  }, delayMs);
+}
+function cancelDeferredMetadataSync() {
+  if (_deferredMetadataTimer !== null) {
+    clearTimeout(_deferredMetadataTimer);
+    _deferredMetadataTimer = null;
+  }
+  _deferredMetadataPayload = null;
+}
+function scheduleDeferredMetadataSync(metadata, delayMs = 400) {
+  _deferredMetadataPayload = metadata;
+  if (_deferredMetadataTimer !== null) {
+    clearTimeout(_deferredMetadataTimer);
+  }
+  _deferredMetadataTimer = setTimeout(() => {
+    const payload = _deferredMetadataPayload;
+    _deferredMetadataTimer = null;
+    _deferredMetadataPayload = null;
+    if (payload) {
+      setMetadata(payload).catch((err) => console.error("[DB] \u5EF6\u8FDF\u5408\u5E76 metadata \u5199\u5165\u5931\u8D25:", err));
+    }
+  }, delayMs);
+}
 async function setItemImg(tag, imgBase64, options = { format: "png" }) {
   if (isTailEnabled() && options && options.__tailRun !== true) {
     const carry = { hasTail: false, imagePath: null };
     const frontPath = await setItemImg(tag, imgBase64, Object.assign({}, options, { __tailRun: true, __tailPhase: "front", __tailCarry: carry }));
     if (!carry.hasTail) return frontPath;
+    const tailInput = options?.isVideo ? imgBase64 : "";
     const jobId = tailEnqueue("setItemImg:tail", function(tailJob) {
-      return setItemImg(tag, imgBase64, Object.assign({}, options, {
+      return setItemImg(tag, tailInput, Object.assign({}, options, {
         __tailRun: true,
         __tailPhase: "tail",
         __tailCarry: carry,
@@ -4682,10 +4772,12 @@ async function setItemImg(tag, imgBase64, options = { format: "png" }) {
         if (isVideo) {
           thumbnailBlob = await createThumbnailFromVideo(imgBase64);
         } else {
-          thumbnailBlob = await createThumbnailFromBuffer(base64ToArrayBuffer(tailCarry.base64Data));
+          const rawBuf = await decodeDataUrlOrBase64ToArrayBuffer(tailCarry.base64Data, base64ToArrayBuffer);
+          tailCarry.base64Data = null;
+          thumbnailBlob = await createThumbnailFromBuffer(rawBuf);
         }
         const thumbnailBase64 = await blobToBase64(thumbnailBlob);
-        const thumbnailData = thumbnailBase64.split(",")[1] || thumbnailBase64;
+        const thumbnailData = extractBase64Payload(thumbnailBase64);
         const thumbnailUploadBody = {
           image: thumbnailData,
           format: "jpeg"
@@ -4710,6 +4802,7 @@ async function setItemImg(tag, imgBase64, options = { format: "png" }) {
           console.error("Failed to upload thumbnail:", thumbnailResponse.statusText);
         }
       } catch (thumbnailError) {
+        tailCarry.base64Data = null;
         console.error("Failed to create or upload thumbnail:", thumbnailError);
       }
       await tailStep(options);
@@ -4718,11 +4811,16 @@ async function setItemImg(tag, imgBase64, options = { format: "png" }) {
         tailCarry.entry.thumbnail_size = thumbnailSize;
       }
       scheduleSettingsSave("index");
+      if (!window.imagesid) window.imagesid = {};
+      window.imagesid[tailMd5] = tailCarry.newDate;
+      if (hasPendingTailJob("setItemImg:tail") && !(_tailState && _tailState.flushing)) {
+        scheduleDeferredStegoSync();
+        return tailCarry.imagePath;
+      }
+      cancelDeferredStegoSync();
       flushSettingsSave();
       await tailStep(options);
       await new Promise((resolve) => setTimeout(resolve, 50));
-      if (!window.imagesid) window.imagesid = {};
-      window.imagesid[tailMd5] = tailCarry.newDate;
       try {
         await updateStegoImage({ throwOnError: true });
       } catch (stegoError) {
@@ -4738,7 +4836,7 @@ async function setItemImg(tag, imgBase64, options = { format: "png" }) {
     const thumbnailUUID = generateUUID();
     const newDate = (/* @__PURE__ */ new Date()).getTime();
     await tailStep(options);
-    const base64Data = imgBase64.split(",")[1] || imgBase64;
+    const base64Data = extractBase64Payload(imgBase64);
     let uploadFormat = "png";
     if (isVideo) {
       if (format && format.includes("mp4")) {
@@ -4783,11 +4881,11 @@ async function setItemImg(tag, imgBase64, options = { format: "png" }) {
           if (isVideo) {
             thumbnailBlob = await createThumbnailFromVideo(imgBase64);
           } else {
-            const imageBuffer = base64ToArrayBuffer(base64Data);
+            const imageBuffer = await decodeDataUrlOrBase64ToArrayBuffer(imgBase64, base64ToArrayBuffer);
             thumbnailBlob = await createThumbnailFromBuffer(imageBuffer);
           }
           const thumbnailBase64 = await blobToBase64(thumbnailBlob);
-          const thumbnailData = thumbnailBase64.split(",")[1] || thumbnailBase64;
+          const thumbnailData = extractBase64Payload(thumbnailBase64);
           const thumbnailUploadBody = {
             image: thumbnailData,
             format: "jpeg"
@@ -4896,27 +4994,44 @@ async function setItemImg(tag, imgBase64, options = { format: "png" }) {
         if (isVideo) {
           thumbnailBlob = await createThumbnailFromVideo(imgBase64);
         } else {
-          thumbnailBlob = await createThumbnailFromBuffer(base64ToArrayBuffer(tailCarry.base64Data));
+          const cachedBuf = tailCarry.imageBuffer || await decodeDataUrlOrBase64ToArrayBuffer(tailCarry.base64Data, base64ToArrayBuffer);
+          tailCarry.imageBuffer = null;
+          tailCarry.base64Data = null;
+          thumbnailBlob = await createThumbnailFromBuffer(cachedBuf);
         }
         const thumbnailBuffer = await thumbnailBlob.arrayBuffer();
         tailThumbnailSize = thumbnailBuffer.byteLength;
         await storeReadWrite({ id: tailCarry.thumbnailUUID, data: thumbnailBuffer });
       } catch (thumbnailError) {
+        tailCarry.imageBuffer = null;
+        tailCarry.base64Data = null;
         console.error("Failed to create or store thumbnail:", thumbnailError);
       }
       await tailStep(options);
       if (tailCarry.entry) tailCarry.entry.thumbnail_size = tailThumbnailSize;
-      await setMetadata(tailCarry.metadata);
+      if (!window.imagesid) window.imagesid = {};
+      window.imagesid[tailMd5] = tailCarry.newDate;
+      if (hasPendingTailJob("setItemImg:tail") && !(_tailState && _tailState.flushing)) {
+        if (tailThumbnailSize > 0) {
+          scheduleDeferredMetadataSync(tailCarry.metadata);
+        }
+        if (tailCarry.settingsTouched) {
+          scheduleSettingsSave("index");
+        }
+        return "indexeddb_saved";
+      }
+      cancelDeferredMetadataSync();
+      if (tailThumbnailSize > 0) {
+        await setMetadata(tailCarry.metadata);
+      }
       if (tailCarry.settingsTouched) {
         scheduleSettingsSave("index");
         flushSettingsSave();
       }
-      if (!window.imagesid) window.imagesid = {};
-      window.imagesid[tailMd5] = tailCarry.newDate;
       return "indexeddb_saved";
     }
     const md5 = CryptoJS.MD5(tag).toString();
-    const imageBuffer = base64ToArrayBuffer(imgBase64.split(",")[1] || imgBase64);
+    const imageBuffer = await decodeDataUrlOrBase64ToArrayBuffer(imgBase64, base64ToArrayBuffer);
     const uuid = generateUUID();
     const newDate = (/* @__PURE__ */ new Date()).getTime();
     const thumbnailUUID = generateUUID();
@@ -4983,7 +5098,7 @@ async function setItemImg(tag, imgBase64, options = { format: "png" }) {
         options.__tailCarry.uuid = uuid;
         options.__tailCarry.thumbnailUUID = thumbnailUUID;
         options.__tailCarry.newDate = newDate;
-        options.__tailCarry.base64Data = imgBase64.split(",")[1] || imgBase64;
+        options.__tailCarry.imageBuffer = isVideo ? null : imageBuffer;
         options.__tailCarry.metadata = metadata;
         options.__tailCarry.entry = newImageEntry;
         options.__tailCarry.settingsTouched = frontSettingsTouched;
@@ -7058,7 +7173,7 @@ async function updateStegoImage(options = {}) {
   }
 }
 async function uploadStegoImage(imageBase64) {
-  const base64Data = imageBase64.split(",")[1] || imageBase64;
+  const base64Data = extractBase64Payload(imageBase64);
   const response = await fetch("/api/images/upload", {
     method: "POST",
     headers: getRequestHeaders(window.token),
@@ -8630,8 +8745,11 @@ function schedulePersist() {
   if (_persistFirstRequestTime === 0) {
     _persistFirstRequestTime = now;
   }
+  const activeGenBusy = typeof currentlyGenerating !== "undefined" && currentlyGenerating && currentlyGenerating.size > 0;
+  const effectiveDebounceMs = activeGenBusy ? Math.max(LOG_PERSIST_DEBOUNCE_MS, 8e3) : LOG_PERSIST_DEBOUNCE_MS;
+  const effectiveMaxWaitMs = activeGenBusy ? Math.max(LOG_PERSIST_MAX_WAIT_MS, 3e4) : LOG_PERSIST_MAX_WAIT_MS;
   const elapsedSinceFirst = now - _persistFirstRequestTime;
-  if (elapsedSinceFirst >= LOG_PERSIST_MAX_WAIT_MS) {
+  if (elapsedSinceFirst >= effectiveMaxWaitMs) {
     if (_persistDebounceTimer !== null) {
       clearTimeout(_persistDebounceTimer);
       _persistDebounceTimer = null;
@@ -8643,8 +8761,8 @@ function schedulePersist() {
   if (_persistDebounceTimer !== null) {
     clearTimeout(_persistDebounceTimer);
   }
-  const remainingToMax = Math.max(50, LOG_PERSIST_MAX_WAIT_MS - elapsedSinceFirst);
-  const delay2 = Math.min(LOG_PERSIST_DEBOUNCE_MS, remainingToMax);
+  const remainingToMax = Math.max(50, effectiveMaxWaitMs - elapsedSinceFirst);
+  const delay2 = Math.min(effectiveDebounceMs, remainingToMax);
   _persistDebounceTimer = setTimeout(() => {
     _persistDebounceTimer = null;
     _persistFirstRequestTime = 0;
@@ -8975,9 +9093,19 @@ function deepMerge(target, source) {
   }
   return output;
 }
+var _referenceImageCache = createReferenceImageCache(12);
 async function processReferenceImage(inputBase64) {
-  addLog("\u5F00\u59CB\u5904\u7406\u53C2\u8003\u56FE...");
-  return new Promise((resolve, reject) => {
+  const mobileMode = !!isMobileDevice();
+  const cacheKey = inputBase64 ? buildFastPayloadKey(inputBase64, mobileMode ? "m" : "d") : "";
+  if (cacheKey) {
+    const cached = _referenceImageCache.get(cacheKey);
+    if (cached) {
+      addLog("\u547D\u4E2D\u53C2\u8003\u56FE\u7F29\u653E\u7F13\u5B58\uFF0C\u8DF3\u8FC7\u91CD\u590D Canvas \u7F16\u7801");
+      return cached;
+    }
+  }
+  const computeScaled = () => new Promise((resolve, reject) => {
+    addLog("\u5F00\u59CB\u5904\u7406\u53C2\u8003\u56FE...");
     const img = new Image();
     img.onload = function() {
       const originalWidth = img.width;
@@ -8986,11 +9114,8 @@ async function processReferenceImage(inputBase64) {
       addLog(`\u53C2\u8003\u56FE\u539F\u59CB\u5C3A\u5BF8: ${originalWidth}x${originalHeight}, \u5BBD\u9AD8\u6BD4: ${aspectRatio.toFixed(2)}`);
       const targetSizes = [
         { width: 1024, height: 1536, ratio: 1024 / 1536 },
-        // 竖图
         { width: 1472, height: 1472, ratio: 1 },
-        // 方图
         { width: 1536, height: 1024, ratio: 1536 / 1024 }
-        // 横图
       ];
       let selectedSize = targetSizes[0];
       let minDiff = Math.abs(aspectRatio - targetSizes[0].ratio);
@@ -9009,13 +9134,25 @@ async function processReferenceImage(inputBase64) {
       ctx.imageSmoothingQuality = "high";
       ctx.drawImage(img, 0, 0, selectedSize.width, selectedSize.height);
       addLog(`\u6B63\u5728\u7F29\u653E\u53C2\u8003\u56FE...`);
-      let processedBase64;
-      if (isMobileDevice()) {
-        processedBase64 = canvas.toDataURL("image/jpeg", 0.3).replace(/^data:image\/jpeg;base64,/, "");
+      const targetMime = mobileMode ? "image/jpeg" : "image/png";
+      const targetQuality = mobileMode ? 0.3 : void 0;
+      const fallbackToDataUrl = () => {
+        const dataUrl = targetQuality !== void 0 ? canvas.toDataURL(targetMime, targetQuality) : canvas.toDataURL(targetMime);
+        resolve(extractBase64Payload(dataUrl));
+      };
+      if (typeof canvas.toBlob === "function") {
+        canvas.toBlob((blob) => {
+          if (!blob) {
+            fallbackToDataUrl();
+            return;
+          }
+          blob.arrayBuffer().then((buf) => {
+            resolve(arrayBufferToBase64(buf));
+          }).catch(() => fallbackToDataUrl());
+        }, targetMime, targetQuality);
       } else {
-        processedBase64 = canvas.toDataURL("image/png").replace(/^data:image\/png;base64,/, "");
+        fallbackToDataUrl();
       }
-      resolve(processedBase64);
     };
     img.onerror = (err) => {
       const errorMessage = err instanceof Error ? err.message : "\u672A\u77E5\u9519\u8BEF";
@@ -9029,6 +9166,7 @@ async function processReferenceImage(inputBase64) {
     }
     img.src = imgSrc;
   });
+  return cacheKey ? _referenceImageCache.getOrCompute(cacheKey, computeScaled) : computeScaled();
 }
 function calculateSkipCfgAboveSigma(width, height, modelName) {
   addLog(`\u8BA1\u7B97 skip_cfg_above_sigma... \u5BBD\u5EA6: ${width}, \u9AD8\u5EA6: ${height}, \u6A21\u578B: ${modelName}`);
@@ -12585,10 +12723,14 @@ function applyFabSettings() {
     fab.css("top", position.top);
     fab.css("left", position.left);
   } else {
+    fab.removeClass("st-chatu8-fab-video-mode");
     fab.hide();
     if (globalVideoPlayer) {
       globalVideoPlayer.pause();
     }
+  }
+  if (typeof window !== "undefined" && typeof window.__chatu8SyncFabVideoDocListeners === "function") {
+    window.__chatu8SyncFabVideoDocListeners();
   }
 }
 function updateFabSize(size) {
@@ -12624,6 +12766,9 @@ function updateFabSize(size) {
   requestAnimationFrame(() => {
     fab[0].style.transition = originalTransition;
   });
+  if (typeof window !== "undefined" && typeof window.__chatu8InvalidateFabRect === "function") {
+    window.__chatu8InvalidateFabRect();
+  }
   console.log("[updateFabSize] Completed");
 }
 var globalVideoPlayer, globalVideoController, fabIconLoadToken, settingsPanelResizeHandler;
@@ -17026,6 +17171,9 @@ function ensureFabCenterInViewport() {
     target.left = fab.style.left;
     saveSettingsDebounced7();
   }
+  if (typeof window !== "undefined" && typeof window.__chatu8InvalidateFabRect === "function") {
+    window.__chatu8InvalidateFabRect();
+  }
 }
 function initFab() {
   let fab = document.getElementById("st-chatu8-fab");
@@ -17041,8 +17189,18 @@ function initFab() {
   let cachedScreenWidth = window.innerWidth, cachedScreenHeight = window.innerHeight;
   let currentDeltaX = 0, currentDeltaY = 0;
   let rafId = null;
+  let cachedFabRect = null;
+  const invalidateFabRect = () => {
+    cachedFabRect = null;
+  };
+  const getCachedFabRect = () => {
+    if (!cachedFabRect) {
+      cachedFabRect = fab.getBoundingClientRect();
+    }
+    return cachedFabRect;
+  };
   const isPointInFabRect = (clientX, clientY) => {
-    const rect = fab.getBoundingClientRect();
+    const rect = getCachedFabRect();
     return clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom;
   };
   const isFabOverlappingDialog = () => {
@@ -17225,6 +17383,7 @@ function initFab() {
     document.removeEventListener("touchmove", dragMove);
     document.removeEventListener("mouseup", dragEnd);
     document.removeEventListener("touchend", dragEnd);
+    invalidateFabRect();
   };
   const handleFabClick = (clientX, clientY) => {
     const videoPlayer = getGlobalVideoPlayer();
@@ -17260,39 +17419,38 @@ function initFab() {
       handleFabClick(e.clientX, e.clientY);
     }
   });
-  document.addEventListener("mousedown", (e) => {
-    if (!isVideoMode()) return;
-    if (isEventFromSettingsPanel(e)) {
-      return;
-    }
-    if (isFabOverlappingDialog()) {
-      return;
-    }
-    dragStart(e);
-  });
-  document.addEventListener("touchstart", (e) => {
-    if (!isVideoMode()) return;
-    if (isEventFromSettingsPanel(e)) {
-      return;
-    }
-    if (isFabOverlappingDialog()) {
-      return;
-    }
-    dragStart(e);
-  }, { passive: false });
   let cursorUpdateRafId = null;
   let lastCursorX = 0;
   let lastCursorY = 0;
-  document.addEventListener("mousemove", (e) => {
+  let videoDocListenersBound = false;
+  const onDocMouseDown = (e) => {
+    if (!isVideoMode()) return;
+    if (!isPointInFabRect(e.clientX, e.clientY)) return;
+    if (isEventFromSettingsPanel(e)) return;
+    if (isFabOverlappingDialog()) return;
+    dragStart(e);
+  };
+  const onDocTouchStart = (e) => {
+    if (!isVideoMode()) return;
+    const touch = e.touches && e.touches[0];
+    if (!touch || !isPointInFabRect(touch.clientX, touch.clientY)) return;
+    if (isEventFromSettingsPanel(e)) return;
+    if (isFabOverlappingDialog()) return;
+    dragStart(e);
+  };
+  const onDocMouseMove = (e) => {
     const videoPlayer = getGlobalVideoPlayer();
     if (isDragging || !videoPlayer || !isVideoMode()) return;
-    if (isFabOverlappingDialog()) {
+    if (!isPointInFabRect(e.clientX, e.clientY)) {
       if (document.body.style.cursor === "grab" || document.body.style.cursor === "grabbing") {
         document.body.style.cursor = "";
       }
       return;
     }
-    if (!isPointInFabRect(e.clientX, e.clientY)) {
+    if (isFabOverlappingDialog()) {
+      if (document.body.style.cursor === "grab" || document.body.style.cursor === "grabbing") {
+        document.body.style.cursor = "";
+      }
       return;
     }
     lastCursorX = e.clientX;
@@ -17303,15 +17461,27 @@ function initFab() {
         cursorUpdateRafId = null;
       });
     }
-  });
-  document.addEventListener("mousemove", (e) => {
-    if (!isVideoMode()) return;
-    if (!isPointInFabRect(e.clientX, e.clientY)) {
+  };
+  const syncFabVideoDocListeners = () => {
+    invalidateFabRect();
+    const shouldBind = String(extension_settings9[extensionName]?.enable_chatu8_fab) === "true" && isVideoMode();
+    if (shouldBind && !videoDocListenersBound) {
+      document.addEventListener("mousedown", onDocMouseDown);
+      document.addEventListener("touchstart", onDocTouchStart, { passive: false });
+      document.addEventListener("mousemove", onDocMouseMove);
+      videoDocListenersBound = true;
+    } else if (!shouldBind && videoDocListenersBound) {
+      document.removeEventListener("mousedown", onDocMouseDown);
+      document.removeEventListener("touchstart", onDocTouchStart);
+      document.removeEventListener("mousemove", onDocMouseMove);
+      videoDocListenersBound = false;
       if (document.body.style.cursor === "grab" || document.body.style.cursor === "grabbing") {
         document.body.style.cursor = "";
       }
     }
-  });
+  };
+  window.__chatu8SyncFabVideoDocListeners = syncFabVideoDocListeners;
+  window.__chatu8InvalidateFabRect = invalidateFabRect;
   fab.addEventListener("mousemove", (e) => {
     const videoPlayer = getGlobalVideoPlayer();
     if (isDragging || !videoPlayer || isVideoMode()) return;
@@ -17334,6 +17504,7 @@ function initFab() {
   let resizeTimeout = null;
   let lastIsMobile = window.innerWidth <= 768;
   window.addEventListener("resize", () => {
+    invalidateFabRect();
     if (String(extension_settings9[extensionName].enable_chatu8_fab) === "true") {
       const rect = fab.getBoundingClientRect();
       const screenWidth = window.innerWidth;
@@ -44360,7 +44531,7 @@ async function openPositionEditorDialog({ input, button, doc = document, onApply
       }
       if (!foundSrc && button.dataset.link) {
         try {
-          const [dbSrc, , , isVideo] = await getItemImg(button.dataset.link);
+          const [dbSrc, , , isVideo] = await getItemImg(button.dataset.link, null, { preferUrl: true });
           if (dbSrc && !isVideo) {
             foundSrc = dbSrc;
           }
@@ -47230,7 +47401,7 @@ function recordKeyConsumption(apiKey, coins) {
   const current = parseFloat(settings3.runninghub_key_consumption[apiKey][todayStr] || 0);
   const updated = Math.round((current + numCoins) * 100) / 100;
   settings3.runninghub_key_consumption[apiKey][todayStr] = updated;
-  saveSettingsDebounced28();
+  scheduleSettingsSave("stats");
   if (eventSource20 && typeof eventSource20.emit === "function") {
     eventSource20.emit("rh_consumption_updated", { apiKey, coins: numCoins, date: todayStr });
   }
@@ -50695,6 +50866,23 @@ async function generateBananaImage({ prompt: prompt2, width, height, change, ret
         }
       }
     }
+    const ensureBananaMultimodalUrl = async (rawSrc) => {
+      if (!rawSrc || typeof rawSrc !== "string") return rawSrc;
+      if (rawSrc.startsWith("data:")) return rawSrc;
+      if (/^https?:\/\//i.test(rawSrc) && typeof window !== "undefined" && window.location?.origin && !rawSrc.startsWith(window.location.origin)) {
+        return rawSrc;
+      }
+      try {
+        const res = await fetch(rawSrc);
+        if (res.ok) {
+          const blob = await res.blob();
+          return await blobToBase64(blob);
+        }
+      } catch (e) {
+        console.warn("[Banana] \u8F6C\u6362\u672C\u5730/\u7F13\u5B58\u56FE\u7247 URL \u4E3A DataURL \u5931\u8D25\uFF0C\u4FDD\u7559\u539F\u503C:", e);
+      }
+      return rawSrc;
+    };
     if (!change.includes("{\u4FEE\u56FE}") && !change.includes("{\u89C6\u9891}")) {
       history.push({
         role: "user",
@@ -50706,7 +50894,8 @@ async function generateBananaImage({ prompt: prompt2, width, height, change, ret
       const combinedPrompt = [preset.fixedPrompt, promptText, preset.postfixPrompt].filter(Boolean).join(", ");
       userContent.push({ type: "text", text: combinedPrompt });
       if (retouchImage) {
-        userContent.push({ type: "image_url", image_url: { url: retouchImage } });
+        const resolvedRetouchUrl = await ensureBananaMultimodalUrl(retouchImage);
+        userContent.push({ type: "image_url", image_url: { url: resolvedRetouchUrl } });
         addLog(`[Banana] \u4FEE\u56FE\u6A21\u5F0F\uFF1A\u5DF2\u6DFB\u52A0\u5F85\u4FEE\u6539\u7684\u56FE\u7247`);
       }
       history.push({
@@ -50720,7 +50909,8 @@ async function generateBananaImage({ prompt: prompt2, width, height, change, ret
       const combinedPrompt = [preset.fixedPrompt, promptText, preset.postfixPrompt].filter(Boolean).join(", ");
       userContent.push({ type: "text", text: combinedPrompt });
       if (videoImage) {
-        userContent.push({ type: "image_url", image_url: { url: videoImage } });
+        const resolvedVideoUrl = await ensureBananaMultimodalUrl(videoImage);
+        userContent.push({ type: "image_url", image_url: { url: resolvedVideoUrl } });
         addLog(`[Banana] \u89C6\u9891\u6A21\u5F0F\uFF1A\u5DF2\u6DFB\u52A0\u53C2\u8003\u56FE\u7247`);
       }
       history.push({ role: "user", content: userContent });
@@ -51146,26 +51336,19 @@ async function extractLargestMediaFromZip(arrayBuffer) {
     throw new Error("ZIP \u538B\u7F29\u5305\u5185\u672A\u627E\u5230\u4EFB\u4F55\u6709\u6548\u8F93\u51FA\u6587\u4EF6");
   }
   addLog(`[RunningHub] \u53D1\u73B0 ${fileEntries.length} \u4E2A\u5019\u9009\u6587\u4EF6\uFF0C\u6B63\u5728\u5BFB\u627E\u4F53\u79EF\u6700\u5927\u7684\u4E3B\u5A92\u4F53\u6587\u4EF6...`);
-  let largestEntry = null;
-  let maxSizeBytes = -1;
-  let largestBase64 = null;
-  for (const entry of fileEntries) {
-    try {
-      const base64Data = await entry.async("base64");
-      const approxSize = base64Data.length * 0.75;
-      addLog(`[RunningHub] \u6587\u4EF6 ${entry.name}, \u5927\u5C0F\u7EA6: ${(approxSize / 1024).toFixed(1)} KB`);
-      if (approxSize > maxSizeBytes) {
-        maxSizeBytes = approxSize;
-        largestEntry = entry;
-        largestBase64 = base64Data;
-      }
-    } catch (e) {
-      console.warn(`[RunningHub] \u8BFB\u53D6\u6587\u4EF6 ${entry.name} \u5931\u8D25:`, e);
+  const picked = await selectLargestZipMediaEntry(fileEntries, (entry, entrySize, err) => {
+    if (err) {
+      console.warn(`[RunningHub] \u8BFB\u53D6\u6587\u4EF6 ${entry.name} \u5931\u8D25:`, err);
+    } else if (entrySize >= 0) {
+      addLog(`[RunningHub] \u6587\u4EF6 ${entry.name}, \u5927\u5C0F\u7EA6: ${(entrySize / 1024).toFixed(1)} KB`);
     }
-  }
-  if (!largestEntry || !largestBase64) {
+  });
+  if (!picked || !picked.entry) {
     throw new Error("\u672A\u80FD\u6210\u529F\u63D0\u53D6 ZIP \u4E2D\u7684\u6587\u4EF6\u6570\u636E");
   }
+  const largestEntry = picked.entry;
+  const maxSizeBytes = picked.sizeBytes;
+  let largestBase64 = null;
   const fileName = largestEntry.name.toLowerCase();
   let mimeType = "image/png";
   let isVideo = false;
@@ -51191,23 +51374,26 @@ async function extractLargestMediaFromZip(arrayBuffer) {
   addLog(`[RunningHub] \u63D0\u53D6\u6700\u5927\u4E3B\u6587\u4EF6: ${largestEntry.name} (${mimeType}, ${(maxSizeBytes / 1024 / 1024).toFixed(2)} MB)`);
   if (isVideo && mimeType === "video/mp4") {
     try {
-      const u8 = await largestEntry.async("uint8array");
+      const u8 = picked.bytes || await largestEntry.async("uint8array");
       const rawBlob = new Blob([u8], { type: "video/mp4" });
       const fixedBlob = await fixMp4Faststart(rawBlob);
-      largestBase64 = await new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onloadend = () => {
-          const result = reader.result || "";
-          const comma = result.indexOf(",");
-          resolve(comma !== -1 ? result.slice(comma + 1) : result);
-        };
-        reader.onerror = reject;
-        reader.readAsDataURL(fixedBlob);
-      });
+      const fixedBuf = await fixedBlob.arrayBuffer();
+      largestBase64 = arrayBufferToBase64(fixedBuf);
       addLog("[RunningHub] MP4 faststart \u5904\u7406\u5B8C\u6210");
     } catch (faststartErr) {
       console.warn("[RunningHub] faststart \u5904\u7406\u8DF3\u8FC7/\u5931\u8D25:", faststartErr);
     }
+  }
+  if (!largestBase64) {
+    if (picked.bytes) {
+      largestBase64 = arrayBufferToBase64(picked.bytes);
+    } else {
+      const u8 = await largestEntry.async("uint8array");
+      largestBase64 = arrayBufferToBase64(u8);
+    }
+  }
+  if (!largestBase64) {
+    throw new Error("\u672A\u80FD\u6210\u529F\u63D0\u53D6 ZIP \u4E2D\u7684\u6587\u4EF6\u6570\u636E");
   }
   const dataUrl = `data:${mimeType};base64,${largestBase64}`;
   return { dataUrl, isVideo, fileName: largestEntry.name, mimeType };
@@ -51607,6 +51793,8 @@ async function generateRunningHubImage({ prompt: link, width: Xwidth, height: Xh
     let outputUrl = null;
     let rhTaskCostTime = null;
     let rhConsumeCoins = null;
+    let lastRhLoggedStatus = null;
+    let sameRhStatusPolls = 0;
     while (true) {
       await sleep(2e3);
       if (!taskQueue.isTaskInQueue(taskId) || abortSignal.aborted) {
@@ -51645,7 +51833,15 @@ async function generateRunningHubImage({ prompt: link, width: Xwidth, height: Xh
       } else if (status === "FAILED") {
         throw new Error(statData.errorMessage || "RunningHub \u4EFB\u52A1\u6267\u884C\u5931\u8D25");
       } else {
-        addLog(`[RunningHub v2] \u4EFB\u52A1\u8FD0\u884C\u4E2D (${status || "QUEUED"})...`);
+        const normStatus = status || "QUEUED";
+        const shouldLogStatus = normStatus !== lastRhLoggedStatus || ++sameRhStatusPolls % 5 === 0;
+        if (normStatus !== lastRhLoggedStatus) {
+          lastRhLoggedStatus = normStatus;
+          sameRhStatusPolls = 0;
+        }
+        if (shouldLogStatus) {
+          addLog(`[RunningHub v2] \u4EFB\u52A1\u8FD0\u884C\u4E2D (${normStatus})...`);
+        }
       }
       attempts++;
       if (attempts > 300) {
@@ -51910,25 +52106,17 @@ async function extractLargestMediaFromZip2(arrayBuffer) {
   if (fileEntries.length === 0) {
     throw new Error("ZIP \u538B\u7F29\u5305\u5185\u672A\u627E\u5230\u4EFB\u4F55\u6709\u6548\u8F93\u51FA\u6587\u4EF6");
   }
-  let largestEntry = null;
-  let maxSizeBytes = -1;
-  let largestBase64 = null;
-  for (const entry of fileEntries) {
-    try {
-      const base64Data = await entry.async("base64");
-      const approxSize = base64Data.length * 0.75;
-      if (approxSize > maxSizeBytes) {
-        maxSizeBytes = approxSize;
-        largestEntry = entry;
-        largestBase64 = base64Data;
-      }
-    } catch (e) {
-      console.warn(`[RunningHubRefVideo] \u8BFB\u53D6 ZIP \u6587\u4EF6 ${entry.name} \u5931\u8D25:`, e);
+  const picked = await selectLargestZipMediaEntry(fileEntries, (entry, _size, err) => {
+    if (err) {
+      console.warn(`[RunningHubRefVideo] \u8BFB\u53D6 ZIP \u6587\u4EF6 ${entry.name} \u5931\u8D25:`, err);
     }
-  }
-  if (!largestEntry || !largestBase64) {
+  });
+  if (!picked || !picked.entry) {
     throw new Error("\u672A\u80FD\u6210\u529F\u63D0\u53D6 ZIP \u4E2D\u7684\u6587\u4EF6\u6570\u636E");
   }
+  const largestEntry = picked.entry;
+  const maxSizeBytes = picked.sizeBytes;
+  let largestBase64 = null;
   const fileName = largestEntry.name.toLowerCase();
   let mimeType = "video/mp4";
   let isVideo = true;
@@ -51957,23 +52145,26 @@ async function extractLargestMediaFromZip2(arrayBuffer) {
   addLog(`[RunningHubRefVideo] \u63D0\u53D6\u4E3B\u6587\u4EF6: ${largestEntry.name} (${mimeType}, ${(maxSizeBytes / 1024 / 1024).toFixed(2)} MB)`);
   if (isVideo && mimeType === "video/mp4") {
     try {
-      const u8 = await largestEntry.async("uint8array");
+      const u8 = picked.bytes || await largestEntry.async("uint8array");
       const rawBlob = new Blob([u8], { type: "video/mp4" });
       const fixedBlob = await fixMp4Faststart(rawBlob);
-      largestBase64 = await new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onloadend = () => {
-          const result = reader.result || "";
-          const comma = result.indexOf(",");
-          resolve(comma !== -1 ? result.slice(comma + 1) : result);
-        };
-        reader.onerror = reject;
-        reader.readAsDataURL(fixedBlob);
-      });
+      const fixedBuf = await fixedBlob.arrayBuffer();
+      largestBase64 = arrayBufferToBase64(fixedBuf);
       addLog("[RunningHubRefVideo] MP4 faststart \u5904\u7406\u5B8C\u6210");
     } catch (faststartErr) {
       console.warn("[RunningHubRefVideo] faststart \u5904\u7406\u8DF3\u8FC7/\u5931\u8D25:", faststartErr);
     }
+  }
+  if (!largestBase64) {
+    if (picked.bytes) {
+      largestBase64 = arrayBufferToBase64(picked.bytes);
+    } else {
+      const u8 = await largestEntry.async("uint8array");
+      largestBase64 = arrayBufferToBase64(u8);
+    }
+  }
+  if (!largestBase64) {
+    throw new Error("\u672A\u80FD\u6210\u529F\u63D0\u53D6 ZIP \u4E2D\u7684\u6587\u4EF6\u6570\u636E");
   }
   return {
     dataUrl: `data:${mimeType};base64,${largestBase64}`,
@@ -52740,6 +52931,8 @@ async function generateRunningHubRefVideo({ prompt: rawPrompt, width: Xwidth, he
     let outputUrl = null;
     let rhTaskCostTime = null;
     let rhConsumeCoins = null;
+    let lastRhVideoLoggedStatus = null;
+    let sameRhVideoStatusPolls = 0;
     while (true) {
       await sleep(3e3);
       if (!taskQueue.isTaskInQueue(taskId) || abortSignal.aborted) {
@@ -52777,7 +52970,15 @@ async function generateRunningHubRefVideo({ prompt: rawPrompt, width: Xwidth, he
       } else if (status === "FAILED") {
         throw new Error(statData.errorMessage || "RunningHub \u4EFB\u52A1\u6267\u884C\u5931\u8D25");
       } else {
-        addLog(`[RunningHubRefVideo v2] \u4EFB\u52A1\u8FD0\u884C\u4E2D (${status || "QUEUED"})...`);
+        const normVideoStatus = status || "QUEUED";
+        const shouldLogVideoStatus = normVideoStatus !== lastRhVideoLoggedStatus || ++sameRhVideoStatusPolls % 5 === 0;
+        if (normVideoStatus !== lastRhVideoLoggedStatus) {
+          lastRhVideoLoggedStatus = normVideoStatus;
+          sameRhVideoStatusPolls = 0;
+        }
+        if (shouldLogVideoStatus) {
+          addLog(`[RunningHubRefVideo v2] \u4EFB\u52A1\u8FD0\u884C\u4E2D (${normVideoStatus})...`);
+        }
       }
       attempts++;
       if (attempts > 300) {
@@ -54450,8 +54651,33 @@ function createAndShowImage(container, imageUrl, alt, button, change, isVideo = 
     media = doc.createElement("img");
     media.alt = alt;
     media.decoding = "async";
-    media.dataset.fullSrc = imageUrl;
-    media.src = imageUrl;
+    const urlApi = doc.defaultView?.URL || (typeof window !== "undefined" ? window.URL : null) || (typeof URL !== "undefined" ? URL : null);
+    let mountedImgSrc = imageUrl;
+    const syncBlobUrl = tryCreateBlobUrlFromDataUrlSync(imageUrl, urlApi);
+    if (syncBlobUrl) {
+      mountedImgSrc = syncBlobUrl;
+      media.dataset.blobUrl = syncBlobUrl;
+      media.src = syncBlobUrl;
+    } else if (typeof imageUrl === "string" && imageUrl.startsWith("data:") && imageUrl.length >= 4096 && urlApi && typeof urlApi.createObjectURL === "function") {
+      mountedImgSrc = "";
+      _dataUrlToBlob(imageUrl).then((blob) => {
+        const asyncBlobUrl = urlApi.createObjectURL(blob);
+        if (media.dataset.blobUrl) {
+          try {
+            urlApi.revokeObjectURL(media.dataset.blobUrl);
+          } catch (_) {
+          }
+        }
+        mountedImgSrc = asyncBlobUrl;
+        media.dataset.blobUrl = asyncBlobUrl;
+        media.src = asyncBlobUrl;
+      }).catch(() => {
+        mountedImgSrc = imageUrl;
+        media.src = imageUrl;
+      });
+    } else {
+      media.src = imageUrl;
+    }
     let naturalWidth = 0;
     let naturalHeight = 0;
     media.onload = () => {
@@ -54465,8 +54691,8 @@ function createAndShowImage(container, imageUrl, alt, button, change, isVideo = 
       }
     };
     div._mountChatImage = () => {
-      if (media.src !== imageUrl) {
-        media.src = imageUrl;
+      if (mountedImgSrc && media.src !== mountedImgSrc) {
+        media.src = mountedImgSrc;
       }
     };
   }
@@ -55149,8 +55375,26 @@ function createAndShowImage(container, imageUrl, alt, button, change, isVideo = 
     });
     wrapper.appendChild(header);
     wrapper.appendChild(content);
+    container.querySelectorAll?.("[data-blob-url]")?.forEach((oldEl) => {
+      const oldBlobUrl = oldEl.dataset?.blobUrl;
+      if (oldBlobUrl) {
+        try {
+          (doc.defaultView?.URL || window.URL || URL).revokeObjectURL(oldBlobUrl);
+        } catch (_) {
+        }
+      }
+    });
     container.replaceChildren(wrapper);
   } else {
+    container.querySelectorAll?.("[data-blob-url]")?.forEach((oldEl) => {
+      const oldBlobUrl = oldEl.dataset?.blobUrl;
+      if (oldBlobUrl) {
+        try {
+          (doc.defaultView?.URL || window.URL || URL).revokeObjectURL(oldBlobUrl);
+        } catch (_) {
+        }
+      }
+    });
     container.replaceChildren(div);
   }
 }
@@ -55460,7 +55704,7 @@ var init_generation = __esm({
       if (imageExistsInDom) {
         startGenerationProcess();
       } else {
-        getItemImg(link).then(([imageUrl, dbChange, , isVideo, dbOriginalUrl, dbVideo, dbActiveMode]) => {
+        getItemImg(link, null, { preferUrl: true }).then(([imageUrl, dbChange, , isVideo, dbOriginalUrl, dbVideo, dbActiveMode]) => {
           if (imageUrl) {
             addLog(`Image for "${link}" already exists in DB. Skipping generation.`);
             for (const doc of docs) {
@@ -55836,7 +56080,7 @@ async function createButtonAtPosition(insertPosition, tag, nodeInfos, doc, rootE
     console.error("[iframe] Error inserting button at position:", e);
     return null;
   }
-  const [imageUrl, change, , isVideo, originalUrl, video, activeMode] = await getItemImg(link);
+  const [imageUrl, change, , isVideo, originalUrl, video, activeMode] = await getItemImg(link, null, { preferUrl: true });
   if (change) {
     button.dataset.change = change;
   }
@@ -55914,7 +56158,7 @@ async function tryMountImageFromDB(button, span, settings3, imageAlt = "Generate
   const link = button.dataset.link;
   if (!link) return false;
   try {
-    const [imageUrl, change, , isVideo, originalUrl, video, activeMode] = await getItemImg(link);
+    const [imageUrl, change, , isVideo, originalUrl, video, activeMode] = await getItemImg(link, null, { preferUrl: true });
     if (change) {
       button.dataset.change = change;
     }
@@ -56272,7 +56516,7 @@ async function findAndReplaceInElement(rootElement, imageAlt = "Generated Image"
     range.insertNode(imgSpan);
     range.insertNode(button);
     const promise = (async () => {
-      const [imageUrl, change, , isVideo, originalUrl, video, activeMode] = await getItemImg(link);
+      const [imageUrl, change, , isVideo, originalUrl, video, activeMode] = await getItemImg(link, null, { preferUrl: true });
       if (change) {
         button.dataset.change = change;
       }
@@ -56703,7 +56947,7 @@ function showImagePreview(img, button, autoFullscreen = false) {
     updateImageIndex(currentTag, newIndex);
     const selectedIsVideo = mediaInfos[newIndex]?.isVideo || false;
     const originalIsVideo = img && img.tagName === "VIDEO";
-    getItemImg(currentTag, newIndex).then(([newSrc, change, , isVideo, origUrl]) => {
+    getItemImg(currentTag, newIndex, { preferUrl: true }).then(([newSrc, change, , isVideo, origUrl]) => {
       if (!newSrc || !img) return;
       if (selectedIsVideo !== originalIsVideo) {
         const collapseWrapper = img.closest(".st-chatu8-collapse-wrapper");
@@ -57509,7 +57753,7 @@ function showImagePreview(img, button, autoFullscreen = false) {
         newIndex2 = images.length - 1;
       }
       updateLargeImage(newIndex2);
-      const [newImgSrc, change, , isVideoNew, origUrl] = await getItemImg(tag, newIndex2);
+      const [newImgSrc, change, , isVideoNew, origUrl] = await getItemImg(tag, newIndex2, { preferUrl: true });
       if (newImgSrc) {
         const newIsVideo = isVideoNew || false;
         const originalIsVideo = img.tagName === "VIDEO";
@@ -57697,7 +57941,7 @@ function showImagePreview(img, button, autoFullscreen = false) {
           }
         }).catch((e) => console.warn("[imagePreview] \u8BFB\u53D6 DB \u56FE\u7247\u5931\u8D25:", e));
       } else {
-        getItemImg(currentTag, index).then(([dataUrl]) => {
+        getItemImg(currentTag, index, { preferUrl: true }).then(([dataUrl]) => {
           if (dataUrl) el.src = dataUrl;
         }).catch((e) => console.warn("[imagePreview] \u83B7\u53D6\u56FE\u7247\u6570\u636E\u5931\u8D25:", e));
       }
@@ -89252,7 +89496,8 @@ async function generateNovelAIImage({ prompt: link, width: Xwidth, height: Xheig
   });
   const loggablePayload = createLoggableNovelAIPayload(payload);
   if (extension_settings65[extensionName].client != "jiuguan") {
-    addLog(`\u6700\u7EC8\u751F\u56FE\u53C2\u6570 (payload): ${JSON.stringify(loggablePayload, null, 2)}`);
+    const formattedPayload = isChatu8TabVisible("log") ? JSON.stringify(loggablePayload, null, 2) : JSON.stringify(loggablePayload);
+    addLog(`\u6700\u7EC8\u751F\u56FE\u53C2\u6570 (payload): ${formattedPayload}`);
   }
   if (extension_settings65[extensionName].novelaisite != "\u5B98\u7F51") {
     if (extension_settings65[extensionName].client == "jiuguan") {
@@ -93809,6 +94054,7 @@ function updateStats(tasks) {
 }
 function initTaskManager(settingsModal) {
   taskQueue.subscribe((tasks) => {
+    if (!isChatu8TabVisible("log")) return;
     renderTaskList(tasks);
     updateStats(tasks);
   });
@@ -118492,9 +118738,9 @@ async function dispatchPregenTask(normPrompt) {
     }
   };
   try {
-    const [imageUrl] = await getItemImg(normPrompt);
+    const [imageExists] = await getItemImg(normPrompt, null, { existsOnly: true });
     if (taskEpoch !== currentSessionEpoch) return;
-    if (imageUrl) {
+    if (imageExists) {
       registerAutoClickHandled(normPrompt);
       addLog(`[Pregen] \u672C\u5730/\u8FDC\u7AEF\u5DF2\u5B58\u5728\u8BE5\u56FE\u7247\uFF0C\u8DF3\u8FC7\u9884\u751F\u6210: ${normPrompt}`);
       onTaskFinish();
@@ -118605,46 +118851,60 @@ function stripThinkingForPregen(text) {
   cleaned = cleaned.replace(tailDanglingRegex, "");
   return cleaned;
 }
+var _cachedPregenTagSignature = "";
+var _cachedPregenTagRegex = null;
 function parsePrompts(text) {
   const settings3 = extension_settings118[extensionName];
   if (!settings3.startTag || !settings3.endTag) return [];
+  if (!shouldParseStreamPregen(text, settings3.startTag, settings3.endTag)) return [];
   const visibleText = stripThinkingForPregen(text);
-  if (!visibleText) return [];
-  const escapeRegExp3 = (string) => {
-    return string.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  };
-  const start = escapeRegExp3(settings3.startTag);
-  const end = escapeRegExp3(settings3.endTag);
-  const pattern = new RegExp(`${start}([\\s\\S]*?)${end}`, "g");
-  const matches = [...visibleText.matchAll(pattern)];
+  if (!visibleText || !shouldParseStreamPregen(visibleText, settings3.startTag, settings3.endTag)) return [];
+  const sig = `${settings3.startTag}\0${settings3.endTag}`;
+  if (sig !== _cachedPregenTagSignature || !_cachedPregenTagRegex) {
+    const escapeRegExp3 = (string) => string.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const start = escapeRegExp3(settings3.startTag);
+    const end = escapeRegExp3(settings3.endTag);
+    _cachedPregenTagRegex = new RegExp(`${start}([\\s\\S]*?)${end}`, "g");
+    _cachedPregenTagSignature = sig;
+  }
+  _cachedPregenTagRegex.lastIndex = 0;
+  const matches = [...visibleText.matchAll(_cachedPregenTagRegex)];
   return matches.map((match) => normalizePromptTag(match[1])).filter(Boolean);
 }
-var genStartedEvent = event_types7.GENERATION_STARTED || "generation_started";
-eventSource47.on(genStartedEvent, () => {
-  if (String(extension_settings118[extensionName]?.enablePregen) !== "true") return;
-  pregenManager.clear();
-});
-var genStoppedEvent = event_types7.GENERATION_STOPPED || "generation_stopped";
-eventSource47.on(genStoppedEvent, () => {
-  if (String(extension_settings118[extensionName]?.enablePregen) !== "true") return;
-  pregenManager.clear();
-});
-var genEndedEvent = event_types7.GENERATION_ENDED || "generation_ended";
-eventSource47.on(genEndedEvent, () => {
-  if (String(extension_settings118[extensionName]?.enablePregen) !== "true") return;
-  pregenManager.clear();
-});
-if (event_types7.CHAT_CHANGED) {
-  eventSource47.on(event_types7.CHAT_CHANGED, () => {
-    pregenManager.clear();
-  });
-}
-eventSource47.on(event_types7.STREAM_TOKEN_RECEIVED, (text) => {
+var throttledStreamPregenCheck = createTrailingThrottle((text) => {
   if (String(extension_settings118[extensionName]?.enablePregen) !== "true" || !text) return;
   const prompts = parsePrompts(text);
   if (prompts.length > 0) {
     pregenManager.add(prompts);
   }
+}, 120);
+var genStartedEvent = event_types7.GENERATION_STARTED || "generation_started";
+eventSource47.on(genStartedEvent, () => {
+  throttledStreamPregenCheck.cancel();
+  if (String(extension_settings118[extensionName]?.enablePregen) !== "true") return;
+  pregenManager.clear();
+});
+var genStoppedEvent = event_types7.GENERATION_STOPPED || "generation_stopped";
+eventSource47.on(genStoppedEvent, () => {
+  throttledStreamPregenCheck.cancel();
+  if (String(extension_settings118[extensionName]?.enablePregen) !== "true") return;
+  pregenManager.clear();
+});
+var genEndedEvent = event_types7.GENERATION_ENDED || "generation_ended";
+eventSource47.on(genEndedEvent, () => {
+  throttledStreamPregenCheck.cancel();
+  if (String(extension_settings118[extensionName]?.enablePregen) !== "true") return;
+  pregenManager.clear();
+});
+if (event_types7.CHAT_CHANGED) {
+  eventSource47.on(event_types7.CHAT_CHANGED, () => {
+    throttledStreamPregenCheck.cancel();
+    pregenManager.clear();
+  });
+}
+eventSource47.on(event_types7.STREAM_TOKEN_RECEIVED, (text) => {
+  if (String(extension_settings118[extensionName]?.enablePregen) !== "true" || !text) return;
+  throttledStreamPregenCheck(text);
 });
 
 // index.js

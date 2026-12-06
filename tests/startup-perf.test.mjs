@@ -317,3 +317,5 @@ test('production chenk and style helpers skip redundant work when nothing change
   await chenkCtx.chenk();
   assert.equal(modeCalls, 3, 'DOM mutation must allow chenk to process new chat elements');
 });
+
+import './image-gen-perf.test.mjs';
