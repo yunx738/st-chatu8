@@ -63,9 +63,12 @@ async function runProduction(code, scenario = {}) {
     taskQueue: { isTaskInQueue: () => active, updateStatus() {}, completeTask: (...x) => completions.push(x) },
     acquireRunningHubKey: async () => { leases++; return { apiKey: `do-not-log-fixture-key-${leases}`, releaseKey: () => { releases++; } }; },
     prepareRunningHubNodeInfo: options => prepareRunningHubNodeInfo({ ...options, fetchImpl: fetchMock, timeoutMs: 20 }),
-    fetch: fetchMock, sleep: async () => {}, TaskStatus: { QUEUED: 'queued' },
+    fetch: fetchMock, runningHubFetch: (url, init) => fetchMock(url, init), runningHubReadWithRetry: fn => fn(),
+    sleep: async () => {}, TaskStatus: { QUEUED: 'queued' },
     addLog: message => logs.push(message), toastr: { error() {} }, recordImageGeneration() {},
-    formatRunningHubApiError: data => data.errorMessage || 'fixture-error', currentTaskId4: 'local-fixture-task'
+    formatRunningHubApiError: data => data.errorMessage || 'fixture-error',
+    currentTaskId3: 'local-fixture-task', currentTaskId4: 'local-fixture-task',
+    onTaskCancelled: () => {}, eventSource23: { off() {} }, eventSource24: { off() {} }
   };
   let error;
   try { await vm.runInNewContext(`(async () => { ${code} })()`, context); }
@@ -75,7 +78,7 @@ async function runProduction(code, scenario = {}) {
 
 test('all three production callers await cloud validation and settings UI is connected', () => {
   assert.equal((source.match(/const nodeInfoList = await prepareRunningHubNodeInfo\(/g) || []).length, 3);
-  assert.ok(source.includes('bindRunningHubOverrideControl(settingsModal, settings3, saveSettingsDebounced53);'));
+  assert.match(source, /bindRunningHubOverrideControl\(settingsModal, settings3, saveSettingsDebounced\d+\);/);
   assert.ok(!source.includes('function extractNodeInfoListFromWorkflow('));
   assert.ok(!source.includes('RH_LITERAL_OVERRIDES_FIX_V1'));
 });
