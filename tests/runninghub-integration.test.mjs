@@ -68,7 +68,7 @@ async function runProduction(code, scenario = {}) {
     addLog: message => logs.push(message), toastr: { error() {} }, recordImageGeneration() {},
     formatRunningHubApiError: data => data.errorMessage || 'fixture-error',
     currentTaskId3: 'local-fixture-task', currentTaskId4: 'local-fixture-task',
-    onTaskCancelled: () => {}, eventSource23: { off() {} }, eventSource24: { off() {} }
+    onTaskCancelled: () => {}, eventSource23: { off() {} }, eventSource24: { off() {} }, eventSource25: { off() {} }
   };
   let error;
   try { await vm.runInNewContext(`(async () => { ${code} })()`, context); }

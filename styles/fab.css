@@ -86,9 +86,6 @@
     /* canvas 在图标上方 */
     user-select: none;
     -webkit-user-select: none;
-    image-rendering: -webkit-optimize-contrast;
-    /* 优化 Canvas 渲染质量 */
-    image-rendering: crisp-edges;
 }
 
 /* 视频背景层（可选，用于解决视频透明问题） */

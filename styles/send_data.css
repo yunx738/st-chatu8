@@ -2,8 +2,11 @@
 /* 只针对 send_data 标签页中的 settings-section */
 #st-chatu8-tab-send_data .st-chatu8-settings-section {
     width: 100%;
-    height: 600px !important;
-    /* 强制固定高度 */
+    /* 跟随设置窗口（85vh）自适应，比原来的固定 600px 更长；矮窗口由 min-height 兜底 */
+    height: calc(85vh - 118px) !important;
+    min-height: 560px;
+    max-height: 940px;
+    margin-bottom: 0;
     display: block;
     box-sizing: border-box;
 }
@@ -186,6 +189,50 @@
     opacity: 0.6;
 }
 
+/* --- 批量按钮网格：两栏按钮等宽、按列对齐 --- */
+#st-chatu8-tab-send_data .st-chatu8-batch-grid {
+    display: grid !important;
+    gap: 6px;
+    margin-top: 8px;
+    width: 100%;
+}
+
+#st-chatu8-tab-send_data .st-chatu8-batch-grid.cols-2 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+#st-chatu8-tab-send_data .st-chatu8-batch-grid.cols-3 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+#st-chatu8-tab-send_data .st-chatu8-batch-grid .st-chatu8-batch-button {
+    width: 100%;
+    min-width: 0;
+    padding: 5px 6px;
+    font-size: 12px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    box-sizing: border-box;
+}
+
+/* 批量按钮配色（与条目状态标记同色系；HTML 内联样式会被这里的 !important 覆盖，所以写在这里） */
+#st-chatu8-tab-send_data .st-chatu8-batch-button.is-always {
+    background-color: rgba(33, 150, 243, 0.25) !important;
+    border-color: rgba(33, 150, 243, 0.5) !important;
+}
+
+#st-chatu8-tab-send_data .st-chatu8-batch-button.is-bypass {
+    background-color: rgba(171, 71, 188, 0.25) !important;
+    border-color: rgba(171, 71, 188, 0.5) !important;
+}
+
+#st-chatu8-tab-send_data .st-chatu8-batch-button.is-bind,
+#st-chatu8-tab-send_data .st-chatu8-batch-button.is-test {
+    background-color: rgba(76, 175, 80, 0.22) !important;
+    border-color: rgba(76, 175, 80, 0.45) !important;
+}
+
 /* --- 右侧条目眼睛图标样式 - 使用主题变量 --- */
 #st-chatu8-tab-send_data .st-chatu8-entry-container .st-chatu8-list-item {
     display: flex;
@@ -340,29 +387,16 @@
     background: var(--st-chatu8-accent-secondary, rgba(255, 255, 255, 0.5));
 }
 
-/* --- 右侧复选框点击区域 --- */
-#st-chatu8-tab-send_data .st-chatu8-entry-container .st-chatu8-entry-checkbox {
-    position: absolute;
-    left: 0;
-    top: 0;
-    bottom: 0;
-    width: 35px;
-    cursor: pointer;
-    z-index: 1;
-}
-
-/* --- 右侧复选框样式 (模拟) - 使用主题变量 --- */
+/* --- 右侧：两个勾选框（①「勾选」启用 / ②「解禁」绕过酒馆开关） --- */
 #st-chatu8-tab-send_data .st-chatu8-entry-container .st-chatu8-list-item {
-    padding-left: 35px;
-    /* 给前面的勾选框留位 */
+    padding-left: 58px;
+    /* 给前面两个勾选框留位 */
     position: relative;
 }
 
-/* 未选中的框框 - 使用主题变量 */
-#st-chatu8-tab-send_data .st-chatu8-entry-container .st-chatu8-list-item::before {
-    content: '';
+/* 勾选框本体 */
+#st-chatu8-tab-send_data .st-chatu8-entry-container .st-chatu8-entry-checkbox {
     position: absolute;
-    left: 10px;
     top: 50%;
     transform: translateY(-50%);
     width: 16px;
@@ -370,55 +404,96 @@
     border: 2px solid var(--st-chatu8-text-secondary, #888);
     border-radius: 3px;
     background: transparent;
-    transition: background-color 0.2s, border-color 0.2s;
+    cursor: pointer;
+    z-index: 2;
+    transition: background-color 0.2s, border-color 0.2s, box-shadow 0.2s;
 }
 
-/* 选中后的样式 - 使用主题变量 */
+/* ① 勾选（启用） */
+#st-chatu8-tab-send_data .st-chatu8-entry-container .st-chatu8-check-enable {
+    left: 10px;
+}
+
+#st-chatu8-tab-send_data .st-chatu8-entry-container .st-chatu8-check-enable:hover {
+    border-color: var(--st-chatu8-accent-primary, #4cd964);
+    box-shadow: 0 0 0 2px rgba(76, 217, 100, 0.2);
+}
+
+#st-chatu8-tab-send_data .st-chatu8-entry-container .st-chatu8-check-enable.checked {
+    background-color: var(--st-chatu8-accent-primary, #4cd964);
+    border-color: var(--st-chatu8-accent-primary, #4cd964);
+}
+
+#st-chatu8-tab-send_data .st-chatu8-entry-container .st-chatu8-check-enable.checked::after {
+    content: '✓';
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--st-chatu8-text-highlight, white);
+    font-size: 11px;
+    font-weight: bold;
+    line-height: 1;
+}
+
+/* 「常开」时勾选框显示菱形：表示无视提示词 */
+#st-chatu8-tab-send_data .st-chatu8-entry-container .st-chatu8-list-item.always-enabled .st-chatu8-check-enable.checked::after {
+    content: '◆';
+    font-size: 10px;
+}
+
+/* ② 解禁（绕过酒馆世界书里该条目的禁用开关） */
+#st-chatu8-tab-send_data .st-chatu8-entry-container .st-chatu8-check-bypass {
+    left: 34px;
+}
+
+#st-chatu8-tab-send_data .st-chatu8-entry-container .st-chatu8-check-bypass:hover {
+    border-color: #ab47bc;
+    box-shadow: 0 0 0 2px rgba(171, 71, 188, 0.25);
+}
+
+#st-chatu8-tab-send_data .st-chatu8-entry-container .st-chatu8-check-bypass.checked {
+    background-color: #ab47bc;
+    border-color: #ab47bc;
+}
+
+#st-chatu8-tab-send_data .st-chatu8-entry-container .st-chatu8-check-bypass.checked::after {
+    content: '✓';
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #fff;
+    font-size: 11px;
+    font-weight: bold;
+    line-height: 1;
+}
+
+/* 酒馆里被禁用、但还没解禁的条目：框② 用红色虚线提示 */
+#st-chatu8-tab-send_data .st-chatu8-entry-container .st-chatu8-check-bypass.needed {
+    border-color: rgba(244, 67, 54, 0.75);
+    border-style: dashed;
+}
+
+/* --- 行状态背景 --- */
+/* 已启用（勾选） */
 #st-chatu8-tab-send_data .st-chatu8-entry-container .st-chatu8-list-item.selected {
     background-color: rgba(76, 217, 100, 0.2) !important;
     color: var(--st-chatu8-text-primary, #fff) !important;
 }
 
-/* 选中后的框框变色 - 使用主题强调色 */
-#st-chatu8-tab-send_data .st-chatu8-entry-container .st-chatu8-list-item.selected::before {
-    background-color: var(--st-chatu8-accent-primary, #4cd964);
-    border-color: var(--st-chatu8-accent-primary, #4cd964);
-}
-
-/* 选中后的对勾 */
-#st-chatu8-tab-send_data .st-chatu8-entry-container .st-chatu8-list-item.selected::after {
-    content: '✓';
-    position: absolute;
-    left: 13px;
-    top: 50%;
-    transform: translateY(-50%);
-    color: var(--st-chatu8-text-highlight, white);
-    font-size: 12px;
-    font-weight: bold;
-}
-
-/* --- 强制启用状态样式 (右键点击设置) --- */
-#st-chatu8-tab-send_data .st-chatu8-entry-container .st-chatu8-list-item.force-enabled {
-    background-color: rgba(255, 165, 0, 0.3) !important;
+/* 常开（无视提示词） */
+#st-chatu8-tab-send_data .st-chatu8-entry-container .st-chatu8-list-item.always-enabled {
+    background-color: rgba(33, 150, 243, 0.22) !important;
     color: var(--st-chatu8-text-primary, #fff) !important;
 }
 
-/* 强制启用的框框变橙色 */
-#st-chatu8-tab-send_data .st-chatu8-entry-container .st-chatu8-list-item.force-enabled::before {
-    background-color: #ffa500;
-    border-color: #ffa500;
-}
-
-/* 强制启用的标记 (星号) */
-#st-chatu8-tab-send_data .st-chatu8-entry-container .st-chatu8-list-item.force-enabled::after {
-    content: '★';
-    position: absolute;
-    left: 12px;
-    top: 50%;
-    transform: translateY(-50%);
-    color: var(--st-chatu8-text-highlight, white);
-    font-size: 11px;
-    font-weight: bold;
+/* 解禁（绕过酒馆开关） */
+#st-chatu8-tab-send_data .st-chatu8-entry-container .st-chatu8-list-item.bypass-enabled {
+    background-color: rgba(171, 71, 188, 0.22) !important;
+    color: var(--st-chatu8-text-primary, #fff) !important;
 }
 
 /* --- 新条目样式 --- */
@@ -452,9 +527,14 @@
     background-color: rgba(255, 193, 7, 0.15) !important;
 }
 
-/* 常开条目强制启用时的背景色 */
-#st-chatu8-tab-send_data .st-chatu8-entry-container .st-chatu8-list-item.constant-entry.force-enabled {
-    background-color: rgba(255, 193, 7, 0.25) !important;
+/* 常开条目处于「解禁」状态时的背景色（紫调） */
+#st-chatu8-tab-send_data .st-chatu8-entry-container .st-chatu8-list-item.constant-entry.bypass-enabled {
+    background-color: rgba(171, 71, 188, 0.25) !important;
+}
+
+/* 常开条目处于「常开」状态时的背景色（偏蓝） */
+#st-chatu8-tab-send_data .st-chatu8-entry-container .st-chatu8-list-item.constant-entry.always-enabled {
+    background-color: rgba(33, 150, 243, 0.25) !important;
 }
 
 /* --- 批量操作新条目按钮样式 --- */
@@ -692,7 +772,14 @@
     #st-chatu8-tab-send_data .st-chatu8-list-item {
         padding: 5px 8px;
         font-size: 12px;
+    }
+
+    #st-chatu8-tab-send_data .st-chatu8-worldbook-container .st-chatu8-list-item {
         padding-left: 30px;
+    }
+
+    #st-chatu8-tab-send_data .st-chatu8-entry-container .st-chatu8-list-item {
+        padding-left: 52px;
     }
 
     /* 调整勾选框位置 */
@@ -707,15 +794,22 @@
         font-size: 10px;
     }
 
-    #st-chatu8-tab-send_data .st-chatu8-entry-container .st-chatu8-list-item::before {
-        left: 8px;
+    /* 条目行的小号双勾选框 */
+    #st-chatu8-tab-send_data .st-chatu8-entry-container .st-chatu8-entry-checkbox {
         width: 14px;
         height: 14px;
     }
 
-    #st-chatu8-tab-send_data .st-chatu8-entry-container .st-chatu8-list-item.selected::after,
-    #st-chatu8-tab-send_data .st-chatu8-entry-container .st-chatu8-list-item.force-enabled::after {
-        left: 11px;
+    #st-chatu8-tab-send_data .st-chatu8-entry-container .st-chatu8-check-enable {
+        left: 8px;
+    }
+
+    #st-chatu8-tab-send_data .st-chatu8-entry-container .st-chatu8-check-bypass {
+        left: 28px;
+    }
+
+    #st-chatu8-tab-send_data .st-chatu8-entry-container .st-chatu8-check-enable.checked::after,
+    #st-chatu8-tab-send_data .st-chatu8-entry-container .st-chatu8-check-bypass.checked::after {
         font-size: 10px;
     }
 }

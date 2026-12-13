@@ -641,22 +641,14 @@
     transform: scale(1.2);
 }
 
-/* ── 右栏：条目复选框点击区域 ── */
-#ch-sub-tab-kb-entries .st-chatu8-send-data-right .st-chatu8-entry-checkbox {
-    position: absolute;
-    left: 0;
-    top: 0;
-    bottom: 0;
-    width: 34px;
-    cursor: pointer;
-    z-index: 1;
+/* ── 右栏：两个勾选框（①「勾选」启用 / ②「解禁」绕过酒馆开关） ── */
+#ch-sub-tab-kb-entries .st-chatu8-send-data-right .st-chatu8-list-item {
+    padding-left: 56px;
+    position: relative;
 }
 
-/* ── 右栏：条目 checkbox 伪元素 ── */
-#ch-sub-tab-kb-entries .st-chatu8-send-data-right .st-chatu8-list-item::before {
-    content: '';
+#ch-sub-tab-kb-entries .st-chatu8-send-data-right .st-chatu8-entry-checkbox {
     position: absolute;
-    left: 10px;
     top: 50%;
     transform: translateY(-50%);
     width: 14px;
@@ -664,51 +656,96 @@
     border: 2px solid var(--st-chatu8-text-secondary, #888);
     border-radius: 3px;
     background: transparent;
-    transition: background-color 0.15s, border-color 0.15s;
+    cursor: pointer;
+    z-index: 2;
+    transition: background-color 0.15s, border-color 0.15s, box-shadow 0.15s;
 }
 
-/* 已选中（true） */
+/* ① 勾选 */
+#ch-sub-tab-kb-entries .st-chatu8-send-data-right .st-chatu8-check-enable {
+    left: 10px;
+}
+
+#ch-sub-tab-kb-entries .st-chatu8-send-data-right .st-chatu8-check-enable:hover {
+    border-color: #4cd964;
+    box-shadow: 0 0 0 2px rgba(76, 217, 100, 0.2);
+}
+
+#ch-sub-tab-kb-entries .st-chatu8-send-data-right .st-chatu8-check-enable.checked {
+    background-color: #4cd964;
+    border-color: #4cd964;
+}
+
+#ch-sub-tab-kb-entries .st-chatu8-send-data-right .st-chatu8-check-enable.checked::after {
+    content: '✓';
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #fff;
+    font-size: 10px;
+    font-weight: bold;
+    line-height: 1;
+}
+
+/* 「常开」时勾选框显示菱形：表示无视提示词 */
+#ch-sub-tab-kb-entries .st-chatu8-send-data-right .st-chatu8-list-item.always-enabled .st-chatu8-check-enable.checked::after {
+    content: '◆';
+    font-size: 9px;
+}
+
+/* ② 解禁 */
+#ch-sub-tab-kb-entries .st-chatu8-send-data-right .st-chatu8-check-bypass {
+    left: 30px;
+}
+
+#ch-sub-tab-kb-entries .st-chatu8-send-data-right .st-chatu8-check-bypass:hover {
+    border-color: #ab47bc;
+    box-shadow: 0 0 0 2px rgba(171, 71, 188, 0.25);
+}
+
+#ch-sub-tab-kb-entries .st-chatu8-send-data-right .st-chatu8-check-bypass.checked {
+    background-color: #ab47bc;
+    border-color: #ab47bc;
+}
+
+#ch-sub-tab-kb-entries .st-chatu8-send-data-right .st-chatu8-check-bypass.checked::after {
+    content: '✓';
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #fff;
+    font-size: 10px;
+    font-weight: bold;
+    line-height: 1;
+}
+
+/* 酒馆里被禁用、但还没解禁：框② 用红色虚线提示 */
+#ch-sub-tab-kb-entries .st-chatu8-send-data-right .st-chatu8-check-bypass.needed {
+    border-color: rgba(244, 67, 54, 0.75);
+    border-style: dashed;
+}
+
+/* ── 行状态背景 ── */
+/* 已启用（勾选） */
 #ch-sub-tab-kb-entries .st-chatu8-send-data-right .st-chatu8-list-item.selected {
     background-color: rgba(76, 217, 100, 0.18);
     color: #fff;
 }
 
-#ch-sub-tab-kb-entries .st-chatu8-send-data-right .st-chatu8-list-item.selected::before {
-    background-color: #4cd964;
-    border-color: #4cd964;
-}
-
-#ch-sub-tab-kb-entries .st-chatu8-send-data-right .st-chatu8-list-item.selected::after {
-    content: '✓';
-    position: absolute;
-    left: 13px;
-    top: 50%;
-    transform: translateY(-50%);
-    color: #fff;
-    font-size: 11px;
-    font-weight: bold;
-}
-
-/* 强制启用（force） */
-#ch-sub-tab-kb-entries .st-chatu8-send-data-right .st-chatu8-list-item.force-enabled {
-    background-color: rgba(255, 165, 0, 0.25);
+/* 常开（无视提示词） */
+#ch-sub-tab-kb-entries .st-chatu8-send-data-right .st-chatu8-list-item.always-enabled {
+    background-color: rgba(33, 150, 243, 0.22);
     color: #fff;
 }
 
-#ch-sub-tab-kb-entries .st-chatu8-send-data-right .st-chatu8-list-item.force-enabled::before {
-    background-color: #ffa500;
-    border-color: #ffa500;
-}
-
-#ch-sub-tab-kb-entries .st-chatu8-send-data-right .st-chatu8-list-item.force-enabled::after {
-    content: '★';
-    position: absolute;
-    left: 12px;
-    top: 50%;
-    transform: translateY(-50%);
+/* 解禁（绕过酒馆开关） */
+#ch-sub-tab-kb-entries .st-chatu8-send-data-right .st-chatu8-list-item.bypass-enabled {
+    background-color: rgba(171, 71, 188, 0.22);
     color: #fff;
-    font-size: 10px;
-    font-weight: bold;
 }
 
 /* ── 常开条目样式 ── */
@@ -722,9 +759,14 @@
     background-color: rgba(255, 193, 7, 0.15) !important;
 }
 
-/* 常开条目强制启用时的背景色 */
-#ch-sub-tab-kb-entries .st-chatu8-send-data-right .st-chatu8-list-item.constant-entry.force-enabled {
-    background-color: rgba(255, 193, 7, 0.25) !important;
+/* 常开条目处于「解禁」状态时的背景色 */
+#ch-sub-tab-kb-entries .st-chatu8-send-data-right .st-chatu8-list-item.constant-entry.bypass-enabled {
+    background-color: rgba(171, 71, 188, 0.25) !important;
+}
+
+/* 常开条目处于「常开」状态时的背景色 */
+#ch-sub-tab-kb-entries .st-chatu8-send-data-right .st-chatu8-list-item.constant-entry.always-enabled {
+    background-color: rgba(33, 150, 243, 0.25) !important;
 }
 
 /* ── 响应式：小屏幕改为上下排列 ── */

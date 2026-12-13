@@ -45,9 +45,9 @@
             </div>
             <div class="st-chatu8-field-col">
                 <label for="ch-llm_api_key">API Key</label>
-                <div style="position: relative;">
-                    <textarea id="ch-llm_api_key" class="st-chatu8-textarea" rows="3" placeholder="请输入你的 API Key" style="-webkit-text-security: disc;"></textarea>
-                    <button type="button" id="ch-llm_api_key_toggle" title="显示/隐藏 API Key" style="position: absolute; top: 0.4em; right: 0.4em; background: none; border: none; cursor: pointer; color: inherit; opacity: 0.6; padding: 0; font-size: 1em; line-height: 1;">
+                <div style="position: relative; display: flex; align-items: center;">
+                    <input type="password" id="ch-llm_api_key" class="st-chatu8-text-input" placeholder="请输入你的 API Key" autocomplete="off" style="padding-right: 2.4em;" />
+                    <button type="button" id="ch-llm_api_key_toggle" title="显示/隐藏 API Key" style="position: absolute; right: 0.6em; top: 50%; transform: translateY(-50%); background: none; border: none; cursor: pointer; color: inherit; opacity: 0.6; padding: 0; font-size: 1em; line-height: 1;">
                         <i class="fa-solid fa-eye"></i>
                     </button>
                 </div>
@@ -107,6 +107,7 @@
                 <label for="ch-llm_vertex_model_select">Vertex 模型选择</label>
                 <div class="st-chatu8-profile-controls" style="flex-wrap: wrap; gap: 8px;">
                     <select id="ch-llm_vertex_model_select" class="st-chatu8-select" style="flex: 0 0 auto; min-width: 150px;">
+                        <option value="gemini-4-hydrogen">gemini-4-hydrogen</option>
                         <option value="gemini-4-argon">gemini-4-argon</option>
                         <option value="gemini-3.8-flash">gemini-3.8-flash</option>
                         <option value="gemini-2.5-flash">gemini-2.5-flash</option>
@@ -123,6 +124,21 @@
                 </div>
             </div>
         </div>
+        <div class="st-chatu8-field">
+            <label for="ch-llm_reasoning_effort">思考强度</label>
+            <select id="ch-llm_reasoning_effort" class="st-chatu8-select">
+                <option value="">默认（不传递）</option>
+                <option value="none">关闭（none）</option>
+                <option value="minimal">极低（minimal）</option>
+                <option value="low">低（low）</option>
+                <option value="medium">中（medium）</option>
+                <option value="high">高（high）</option>
+                <option value="xhigh">极高（xhigh）</option>
+            </select>
+        </div>
+        <p style="font-size: 12px; color: var(--st-chatu8-text-secondary); margin-top: 4px;">
+            控制推理/思考型模型的思考深度。默认不传递该参数；OpenAI 渠道传递 reasoning_effort，Vertex 渠道自动映射为 thinkingConfig。
+        </p>
         <div class="st-chatu8-field">
             <label for="ch-llm_stream">流式生成</label>
             <div class="st-chatu8-toggle">

@@ -7,13 +7,17 @@
                 <div class="st-chatu8-field">
                     <input type="text" id="ch-send-data-world-search" class="st-chatu8-text-input" placeholder="搜索...">
                 </div>
-                <div class="st-chatu8-batch-buttons" style="display: flex; gap: 8px; margin-top: 8px;">
-                    <button id="ch-send-data-refresh-worlds" class="st-chatu8-batch-button" style="flex: 1;">
+                <div class="st-chatu8-batch-grid cols-2">
+                    <button id="ch-send-data-refresh-worlds" class="st-chatu8-batch-button" title="重新加载世界书列表">
                         <i class="fa fa-refresh"></i> 刷新世界书
                     </button>
-                    <button id="ch-send-data-test-trigger" class="st-chatu8-batch-button" style="flex: 1; background: rgba(76, 175, 80, 0.2); border-color: rgba(76, 175, 80, 0.4);">
+                    <button id="ch-send-data-test-trigger" class="st-chatu8-batch-button is-test" title="用一段文本测试世界书触发结果">
                         <i class="fa fa-flask"></i> 测试触发
                     </button>
+                </div>
+                <div class="st-chatu8-batch-grid cols-2">
+                    <button id="ch-send-data-world-all" class="st-chatu8-batch-button" title="启用筛选出的世界书（角色世界书会自动启用，不在此列）">全部启用</button>
+                    <button id="ch-send-data-world-none" class="st-chatu8-batch-button" title="停用筛选出的世界书">全部停用</button>
                 </div>
             </div>
             <div id="ch-send-data-world-list" class="st-chatu8-scroll-list">
@@ -28,9 +32,17 @@
                 <div class="st-chatu8-field">
                     <input type="text" id="ch-send-data-entry-search" class="st-chatu8-text-input" placeholder="搜索...">
                 </div>
-                <div class="st-chatu8-batch-buttons" style="display: flex; gap: 8px; margin-top: 8px;">
-                    <button id="ch-send-data-select-all" class="st-chatu8-batch-button" style="flex: 1;">全选</button>
-                    <button id="ch-send-data-deselect-all" class="st-chatu8-batch-button" style="flex: 1;">取消全选</button>
+                <div class="st-chatu8-batch-grid cols-2">
+                    <button id="ch-send-data-select-all" class="st-chatu8-batch-button" title="勾选筛选出的条目">全选</button>
+                    <button id="ch-send-data-deselect-all" class="st-chatu8-batch-button" title="把筛选出的条目改为未勾选">取消全选</button>
+                </div>
+                <div class="st-chatu8-batch-grid cols-3">
+                    <button id="ch-send-data-always-all" class="st-chatu8-batch-button is-always" title="把筛选出的条目全部设为「常开」：无视提示词，但仍遵守酒馆的条目禁用">全部常开</button>
+                    <button id="ch-send-data-force-all" class="st-chatu8-batch-button is-bypass" title="把筛选出的条目全部勾上「解禁」：绕过酒馆世界书里该条目的禁用开关（仍然按提示词触发）">全部解禁</button>
+                    <button id="ch-send-data-bind-all" class="st-chatu8-batch-button is-bind" title="把筛选出的条目绑定到当前角色（相当于逐个点绑定按钮）">全部绑定</button>
+                    <button id="ch-send-data-always-none" class="st-chatu8-batch-button is-always" title="把筛选出的「常开」条目改为未勾选">取消常开</button>
+                    <button id="ch-send-data-force-none" class="st-chatu8-batch-button is-bypass" title="取消筛选出条目的「解禁」（条目保持启用）">取消解禁</button>
+                    <button id="ch-send-data-unbind-all" class="st-chatu8-batch-button is-bind" title="解除筛选出条目的绑定">取消绑定</button>
                 </div>
                 <div id="ch-send-data-new-entry-buttons" class="st-chatu8-new-entry-buttons" style="display: none; gap: 8px; margin-top: 8px;">
                     <button id="ch-send-data-enable-new-entries" class="st-chatu8-new-entry-btn" style="flex: 1;">启用所有新条目</button>

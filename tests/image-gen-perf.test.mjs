@@ -213,7 +213,7 @@ test('production createAndShowImage drops dead data-full-src attribute and uses 
     tryCreateBlobUrlFromDataUrlSync,
     _dataUrlToBlob: async () => new Blob([new Uint8Array([1, 2, 3])], { type: 'image/png' }),
     extensionName: 'st-chatu8',
-    extension_settings55: { 'st-chatu8': { collapseImage: 'false' } },
+    extension_settings56: { 'st-chatu8': { collapseImage: 'false' } },
   });
   vm.runInContext(snippet, ctx);
 
