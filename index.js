@@ -8976,17 +8976,71 @@ async function exportLogsWithHistory() {
 }
 var _sendBuCachedResult = false;
 var _sendBuCachedAt = -1e9;
+var _sendBuDirty = true;
+var _sendBuObserver = null;
+var _sendBuObservedSend = null;
+var _sendBuObservedStop = null;
+var _sendBuEventsBound = false;
+function _markSendBuDirty() {
+  _sendBuDirty = true;
+}
+function _bindSendBuObservers(sendButton, stopButton) {
+  if (!_sendBuEventsBound && typeof eventSource !== "undefined" && eventSource?.on) {
+    _sendBuEventsBound = true;
+    try {
+      eventSource.on("generation_started", _markSendBuDirty);
+      eventSource.on("generation_ended", _markSendBuDirty);
+      eventSource.on("generation_stopped", _markSendBuDirty);
+    } catch (_) {
+    }
+  }
+  if (typeof MutationObserver === "undefined") {
+    return false;
+  }
+  if (sendButton === _sendBuObservedSend && stopButton === _sendBuObservedStop && _sendBuObserver) {
+    return true;
+  }
+  if (_sendBuObserver) {
+    _sendBuObserver.disconnect();
+    _sendBuObserver = null;
+  }
+  _sendBuObservedSend = sendButton;
+  _sendBuObservedStop = stopButton;
+  if (!sendButton && !stopButton) {
+    return false;
+  }
+  try {
+    _sendBuObserver = new MutationObserver(_markSendBuDirty);
+    const opts = { attributes: true, attributeFilter: ["style", "class", "hidden"] };
+    if (sendButton) _sendBuObserver.observe(sendButton, opts);
+    if (stopButton) _sendBuObserver.observe(stopButton, opts);
+    return true;
+  } catch (_) {
+    _sendBuObserver = null;
+    return false;
+  }
+}
 function checkSendBuClass() {
   const now = typeof performance !== "undefined" && typeof performance.now === "function" ? performance.now() : Date.now();
-  if (now - _sendBuCachedAt < 32) {
+  const hasObserver = Boolean(_sendBuObserver && _sendBuObservedSend && _sendBuObservedSend.isConnected !== false && _sendBuObservedStop && _sendBuObservedStop.isConnected !== false);
+  const ttlMs = hasObserver ? 1500 : 250;
+  if (!_sendBuDirty && now - _sendBuCachedAt < ttlMs) {
     return _sendBuCachedResult;
   }
   const sendButton = document.getElementById("send_but");
   const stopButton = document.getElementById("mes_stop");
-  const isSendHidden = !sendButton || sendButton.style?.display === "none" || getComputedStyle(sendButton).display === "none";
-  const isStopVisible = Boolean(stopButton && stopButton.style?.display !== "none" && getComputedStyle(stopButton).display !== "none");
+  _bindSendBuObservers(sendButton, stopButton);
+  let isSendHidden = !sendButton || Boolean(sendButton.hidden) || sendButton.style?.display === "none" || Boolean(sendButton.classList?.contains?.("displayNone"));
+  if (!isSendHidden && (!sendButton.style?.display || sendButton.style.display === "")) {
+    isSendHidden = getComputedStyle(sendButton).display === "none";
+  }
+  let isStopVisible = false;
+  if (stopButton && !stopButton.hidden && stopButton.style?.display !== "none" && !stopButton.classList?.contains?.("displayNone")) {
+    isStopVisible = stopButton.style?.display && stopButton.style.display !== "" ? true : getComputedStyle(stopButton).display !== "none";
+  }
   _sendBuCachedResult = isSendHidden || isStopVisible;
   _sendBuCachedAt = now;
+  _sendBuDirty = false;
   return _sendBuCachedResult;
 }
 function isPluginEnabled() {
@@ -51526,8 +51580,8 @@ async function replaceWithcomfyui() {
     if (!window.initializeComfyuiListener) {
       window.initializeComfyuiListener = true;
       initializeComfyuiListener();
+      initializeImageProcessing();
     }
-    initializeImageProcessing();
   } else {
     if (window.initializeComfyuiListener) {
       eventSource22.removeListener(EventType.GENERATE_IMAGE_REQUEST, comfyuigenerate);
@@ -52737,8 +52791,8 @@ async function replaceWithBanana() {
     if (!window.initializeBananaListener) {
       window.initializeBananaListener = true;
       initializeBananaListener();
+      initializeImageProcessing();
     }
-    initializeImageProcessing();
   } else {
     if (window.initializeBananaListener) {
       eventSource23.removeListener(EventType.GENERATE_IMAGE_REQUEST, bananaGenerate);
@@ -53468,8 +53522,8 @@ async function replaceWithRunningHub() {
     if (!window.initializeRunningHubListener) {
       window.initializeRunningHubListener = true;
       initializeRunningHubListener();
+      initializeImageProcessing();
     }
-    initializeImageProcessing();
   } else {
     if (window.initializeRunningHubListener) {
       eventSource24.removeListener(EventType.GENERATE_IMAGE_REQUEST, runninghubgenerate);
@@ -56139,8 +56193,16 @@ function createAndShowImage(container, imageUrl, alt, button, change, isVideo = 
       naturalHeight = media.naturalHeight || 0;
       if (naturalWidth && naturalHeight) {
         div.dataset.aspectRatio = String(naturalHeight / naturalWidth);
-        if (div.offsetHeight > 40) {
-          div.style.minHeight = `${div.offsetHeight}px`;
+        const lockHeight = () => {
+          const h = div.offsetHeight;
+          if (h > 40) {
+            div.style.minHeight = `${h}px`;
+          }
+        };
+        if (typeof requestAnimationFrame === "function") {
+          requestAnimationFrame(lockHeight);
+        } else {
+          lockHeight();
         }
       }
     };
@@ -58092,14 +58154,19 @@ function processMesTextElements() {
     findAndReplaceInElement(element);
   }
 }
+var _pendingIframeLoadSet = /* @__PURE__ */ new WeakSet();
 function processIframes() {
-  if (!isPluginEnabled() || checkSendBuClass()) {
+  if ((typeof document !== "undefined" && document.hidden) || !isPluginEnabled() || checkSendBuClass()) {
     return;
   }
-  const iframes = document.querySelectorAll("iframe");
-  iframes.forEach((iframe) => {
+  const iframes = document.getElementsByTagName("iframe");
+  if (!iframes.length) {
+    return;
+  }
+  for (let iframeIdx = 0; iframeIdx < iframes.length; iframeIdx++) {
+    const iframe = iframes[iframeIdx];
     if (!isIframeVisible(iframe, 0)) {
-      return;
+      continue;
     }
     const processContent = () => {
       try {
@@ -58113,35 +58180,27 @@ function processIframes() {
           const viewportWidth = iframeWindow?.innerWidth || 600;
           const stats = {
             totalVisited: 0,
-            // 遍历的总元素数
             visibleElements: 0,
-            // 可见元素数
             skippedHidden: 0,
-            // 跳过的不可见元素数（display:none 等）
             skippedOutOfView: 0,
-            // 跳过的视口外元素数
             stoppedAtContent: 0,
-            // 因包含足够内容而停止递归的元素数
             leafProcessed: 0,
-            // 处理的叶子元素数
             startTime: performance.now()
           };
           const TEXT_CONTENT_THRESHOLD = 50;
           const VIEWPORT_MARGIN = 0;
-          const isInViewport = (el) => {
-            if (!el || !el.getBoundingClientRect) return false;
+          const checkElementVisibility = (el) => {
+            if (!el || !el.getBoundingClientRect || el.hidden || el.style?.display === "none" || el.style?.visibility === "hidden") {
+              return "hidden";
+            }
             const rect = el.getBoundingClientRect();
+            if (rect.width === 0 && rect.height === 0) return "hidden";
             const verticalVisible = rect.bottom >= -VIEWPORT_MARGIN && rect.top <= viewportHeight + VIEWPORT_MARGIN;
             const horizontalVisible = rect.right >= -VIEWPORT_MARGIN && rect.left <= viewportWidth + VIEWPORT_MARGIN;
-            return verticalVisible && horizontalVisible;
-          };
-          const isVisibleInIframe = (el) => {
-            if (!el || !el.getBoundingClientRect) return false;
-            const rect = el.getBoundingClientRect();
-            if (rect.width === 0 && rect.height === 0) return false;
-            const style = iframeDoc.defaultView?.getComputedStyle(el);
-            if (style && (style.display === "none" || style.visibility === "hidden")) return false;
-            return true;
+            if (!verticalVisible || !horizontalVisible) return "outOfView";
+            const style = iframeWindow?.getComputedStyle(el);
+            if (style && (style.display === "none" || style.visibility === "hidden")) return "hidden";
+            return "visible";
           };
           const getDirectTextLength = (el) => {
             let textLength = 0;
@@ -58154,11 +58213,12 @@ function processIframes() {
           };
           const processDiv = (element) => {
             stats.totalVisited++;
-            if (!isVisibleInIframe(element)) {
+            const visibility = checkElementVisibility(element);
+            if (visibility === "hidden") {
               stats.skippedHidden++;
               return;
             }
-            if (!isInViewport(element)) {
+            if (visibility === "outOfView") {
               stats.skippedOutOfView++;
               return;
             }
@@ -58202,7 +58262,6 @@ function processIframes() {
           } else {
             findAndReplaceInElement(iframeDoc.body);
           }
-          const elapsed = (performance.now() - stats.startTime).toFixed(2);
         }
       } catch (e) {
         console.warn(`\u65E0\u6CD5\u8BBF\u95EE iframe \u5185\u5BB9:`, e.message);
@@ -58211,14 +58270,19 @@ function processIframes() {
     try {
       const iframeDoc = iframe.contentDocument;
       if (iframeDoc && iframeDoc.readyState === "complete") {
+        _pendingIframeLoadSet.delete(iframe);
         processContent();
-      } else {
-        iframe.addEventListener("load", processContent);
+      } else if (!_pendingIframeLoadSet.has(iframe)) {
+        _pendingIframeLoadSet.add(iframe);
+        iframe.addEventListener("load", () => {
+          _pendingIframeLoadSet.delete(iframe);
+          processContent();
+        }, { once: true });
       }
     } catch (e) {
       console.warn(`\u65E0\u6CD5\u8BBF\u95EE iframe:`, e.message);
     }
-  });
+  }
 }
 var init_chatProcessor = __esm({
   "utils/iframe/chatProcessor.js"() {
@@ -59670,16 +59734,27 @@ function shouldIgnoreIframeMutations(mutations) {
   if (!Array.isArray(mutations) || mutations.length === 0) {
     return true;
   }
-  return mutations.every((mutation) => {
+  for (let i = 0; i < mutations.length; i++) {
+    const mutation = mutations[i];
     if (mutation.type === "characterData" || mutation.type === "attributes") {
-      return isPluginManagedNode(mutation.target);
+      if (!isPluginManagedNode(mutation.target)) return false;
+      continue;
     }
-    const changedNodes = [...mutation.addedNodes, ...mutation.removedNodes];
-    if (changedNodes.length === 0) {
-      return isPluginManagedNode(mutation.target);
+    const added = mutation.addedNodes;
+    const removed = mutation.removedNodes;
+    if (added.length === 0 && removed.length === 0) {
+      if (!isPluginManagedNode(mutation.target)) return false;
+      continue;
     }
-    return changedNodes.every(isPluginManagedNode) && isPluginManagedNode(mutation.target);
-  });
+    if (!isPluginManagedNode(mutation.target)) return false;
+    for (let j = 0; j < added.length; j++) {
+      if (!isPluginManagedNode(added[j])) return false;
+    }
+    for (let j = 0; j < removed.length; j++) {
+      if (!isPluginManagedNode(removed[j])) return false;
+    }
+  }
+  return true;
 }
 function cleanupDetachedIframeObservers() {
   for (const [iframe, state3] of iframeObserverState.entries()) {
@@ -59772,15 +59847,27 @@ function initializeMainDocumentObserver() {
       if (!shouldIgnoreIframeMutations(mutations)) {
         __chatu8ActivityTracker.bumpDom();
       }
-      const hasIframeMutation = mutations.some((mutation) => {
-        const changedNodes = [...mutation.addedNodes, ...mutation.removedNodes];
-        return changedNodes.some((node) => {
-          if (!node || node.nodeType !== Node.ELEMENT_NODE) {
-            return false;
+      let hasIframeMutation = false;
+      for (let i = 0; i < mutations.length && !hasIframeMutation; i++) {
+        const m = mutations[i];
+        const added = m.addedNodes;
+        for (let j = 0; j < added.length; j++) {
+          const node = added[j];
+          if (node && node.nodeType === 1 && (node.tagName === "IFRAME" || (node.childElementCount > 0 && Boolean(node.querySelector?.("iframe"))))) {
+            hasIframeMutation = true;
+            break;
           }
-          return node.tagName === "IFRAME" || Boolean(node.querySelector?.("iframe"));
-        });
-      });
+        }
+        if (hasIframeMutation) break;
+        const removed = m.removedNodes;
+        for (let j = 0; j < removed.length; j++) {
+          const node = removed[j];
+          if (node && node.nodeType === 1 && (node.tagName === "IFRAME" || (node.childElementCount > 0 && Boolean(node.querySelector?.("iframe"))))) {
+            hasIframeMutation = true;
+            break;
+          }
+        }
+      }
       if (!hasIframeMutation) {
         return;
       }
@@ -59855,9 +59942,10 @@ var init_iframe = __esm({
     setGorkTriggerGeneration(triggerGeneration);
     setShowImagePreview(showImagePreview);
     debouncedProcessVisible = debounce(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
       processMesTextElements();
       processIframes();
-    }, 200);
+    }, 350);
     eventSource30.on(event_types4.GENERATION_ENDED, async (data) => {
       activateAutoClickWindow();
       processLatestMessagesNow();
@@ -84672,8 +84760,8 @@ async function replaceWithSd() {
     if (!window.initializeSDListener) {
       window.initializeSDListener = true;
       initializeSDListener();
+      initializeImageProcessing();
     }
-    initializeImageProcessing();
   } else {
     if (window.initializeSDListener) {
       eventSource31.removeListener(EventType.GENERATE_IMAGE_REQUEST, sdGenerate);
@@ -91805,8 +91893,8 @@ async function replaceWithnovelai() {
     if (!window.initializeNovelAIListener) {
       window.initializeNovelAIListener = true;
       initializeNovelAIListener();
+      initializeImageProcessing();
     }
-    initializeImageProcessing();
   } else {
     if (window.initializeNovelAIListener) {
       eventSource32.removeListener(EventType.GENERATE_IMAGE_REQUEST, novelaigenerate);
