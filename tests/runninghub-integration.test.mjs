@@ -52,7 +52,7 @@ async function runProduction(code, scenario = {}) {
   const context = {
     Error, console: { error() {}, warn() {} },
     rawJson: JSON.stringify(raw), targetWorkerJson: JSON.stringify(raw), promptObj: runtime,
-    workflowId: '1234567890123456789', targetWorkflowId: '1234567890123456789', taskId: 'local-fixture-task',
+    workflowId: '1234567890123456789', effectiveWorkflowId: '9876543210987654321', targetWorkflowId: '1234567890123456789', taskId: 'local-fixture-task',
     settings3: { runninghub_send_fixed_inputs: scenario.fixed || false },
     specifiedApiKey: null, specifiedApiKeys: undefined, prompt2: 'fixture prompt',
     workflowJson: JSON.stringify(raw), uploadedImages: {}, uploadedAudios: {}, genSettings: {},
