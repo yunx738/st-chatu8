@@ -220,7 +220,8 @@ test('production addLog skips hidden DOM updates and incrementally tracks entryC
     isChatu8TabVisible: (tabId) => tabId === 'log' && logTabVisible,
     countNonEmptyLines,
     document: { getElementById: (id) => (id === 'ch-log-textarea' ? logTextarea : null) },
-    getLog: () => settingsObj.log,
+    _currentLog: '',
+    getLog: () => context._currentLog,
     ensureLogStateContainer: () => ({ activeSessionId: 'sess-1', sessions: [session] }),
     updateSessionMeta: (_id, fn) => fn(session),
     getNow: () => 123456,
@@ -231,6 +232,7 @@ test('production addLog skips hidden DOM updates and incrementally tracks entryC
   context.addLog('startup step 1');
   context.addLog('startup step 2');
   assert.equal(session.entryCount, 2);
+  assert.equal(settingsObj.log, '', 'runtime logs are not copied back into Tavern settings');
   assert.equal(textareaWrites, 0, 'hidden log tab must not rewrite textarea DOM');
 
   logTabVisible = true;

@@ -224,6 +224,10 @@ test('production createAndShowImage drops dead data-full-src attribute and uses 
   const imgEl = mountedChild.children[0];
   assert.equal(imgEl.src, 'blob:http://127.0.0.1:8000/generated-1');
   assert.equal(imgEl.dataset.fullSrc, undefined);
+  imgEl._chatu8SelectedSrc = '/user/images/selected.png';
+  imgEl.getAttribute = name => imgEl[name];
+  mountedChild._mountChatImage();
+  assert.equal(imgEl.src, '/user/images/selected.png', 'expanding keeps the newly selected image');
 });
 
 test('production getItemImg supports existsOnly and preferUrl without multi-MB base64 conversion', async () => {
@@ -396,6 +400,7 @@ test('production initTaskManager and FAB video listeners avoid hidden DOM & non-
     isChatu8TabVisible: (tab) => tab === 'log' && logVisible,
     renderTaskList: () => { renderCalls++; },
     updateStats: () => {},
+    syncTaskDurationTimer: () => {},
     handleCancelAll: () => {},
     handleClearCompleted: () => {},
   });
